@@ -15,6 +15,12 @@ import { Devices } from './pages/Devices'
 import { DeviceDetail } from './pages/DeviceDetail'
 import { CreateDevice } from './pages/CreateDevice'
 import { EditDevice } from './pages/EditDevice'
+import { Templates } from './pages/Templates'
+import { TemplateEditor } from './pages/TemplateEditor'
+import { Flows } from './pages/Flows'
+import { FlowBuilder } from './pages/FlowBuilder'
+import { TroubleshootingRuns } from './pages/TroubleshootingRuns'
+import { TroubleshootRun } from './pages/TroubleshootRun'
 import { AIKnowledge } from './pages/AIKnowledge'
 import { Approvals } from './pages/Approvals'
 import { Reports } from './pages/Reports'
@@ -64,6 +70,41 @@ function App() {
           <Route path="devices/:id/edit" element={
             <ProtectedRoute requiredPermission={PERMISSIONS.MANAGE_DEVICES}>
               <EditDevice />
+            </ProtectedRoute>
+          } />
+          <Route path="templates" element={
+            <ProtectedRoute requiredPermission={PERMISSIONS.VIEW_TEMPLATES}>
+              <Templates />
+            </ProtectedRoute>
+          } />
+          <Route path="templates/:id" element={
+            <ProtectedRoute requiredPermission={PERMISSIONS.VIEW_TEMPLATES}>
+              <TemplateEditor />
+            </ProtectedRoute>
+          } />
+          <Route path="troubleshooting" element={
+            <ProtectedRoute requiredPermission={PERMISSIONS.VIEW_TROUBLESHOOTING_FLOWS}>
+              <Flows />
+            </ProtectedRoute>
+          } />
+          <Route path="troubleshooting/new" element={
+            <ProtectedRoute requiredPermission={PERMISSIONS.MANAGE_TROUBLESHOOTING_FLOWS}>
+              <FlowBuilder />
+            </ProtectedRoute>
+          } />
+          <Route path="troubleshooting/runs" element={
+            <ProtectedRoute requiredPermission={PERMISSIONS.VIEW_TROUBLESHOOTING_RUNS}>
+              <TroubleshootingRuns />
+            </ProtectedRoute>
+          } />
+          <Route path="troubleshooting/runs/:id" element={
+            <ProtectedRoute requiredPermission={PERMISSIONS.VIEW_TROUBLESHOOTING_RUNS}>
+              <TroubleshootRun />
+            </ProtectedRoute>
+          } />
+          <Route path="troubleshooting/:id" element={
+            <ProtectedRoute requiredPermission={PERMISSIONS.VIEW_TROUBLESHOOTING_FLOWS}>
+              <FlowBuilder />
             </ProtectedRoute>
           } />
           <Route path="search" element={

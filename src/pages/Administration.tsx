@@ -19,11 +19,11 @@ import {
   Edit,
   ChevronDown,
   UserPlus,
-  ShieldCheck,
   Loader2,
   X,
   Save,
   UserX,
+  UserCheck,
   Trash2,
   AlertTriangle,
 } from 'lucide-react'
@@ -73,16 +73,6 @@ export function Administration() {
   const [deleteUserLoading, setDeleteUserLoading] = useState(false)
   const [canDeleteUser, setCanDeleteUser] = useState(false)
   const [deleteBlockers, setDeleteBlockers] = useState<string[]>([])
-
-  // Department settings
-  const [deptSettings, setDeptSettings] = useState({ name: 'Technical Support', code: 'TS-001', autoApprove: false, requireVersioning: true })
-  const [savingDept, setSavingDept] = useState(false)
-  const [deptSaved, setDeptSaved] = useState(false)
-
-  // System config
-  const [sysConfig, setSysConfig] = useState({ retentionDays: 365, maxFileSizeMb: 10, enableAudit: true })
-  const [savingSys, setSavingSys] = useState(false)
-  const [sysSaved, setSysSaved] = useState(false)
 
   useEffect(() => {
     async function loadData() {
@@ -227,6 +217,30 @@ export function Administration() {
       alert('Failed to deactivate user: ' + (err as Error).message)
     } finally {
       setDeactivateUserLoading(false)
+    }
+  }
+
+  // Bringing an account back is the safe direction, so unlike deactivation it
+  // needs no confirmation modal.
+  const handleReactivateUser = async (userId: string, name: string) => {
+    if (!can(PERMISSIONS.ACTIVATE_USERS)) {
+      alert('Only an administrator can activate accounts.')
+      return
+    }
+    try {
+      await updateUser(userId, { status: 'Active' })
+      await logActivity({
+        user_id: currentUser?.id,
+        action: 'edit',
+        target_type: 'user',
+        target_id: userId,
+        target_title: name,
+        details: `Reactivated user: ${name}`,
+      })
+      setUsers(prev => prev.map(u => (u.id === userId ? { ...u, status: 'Active' } : u)))
+    } catch (err) {
+      console.error('Reactivation error:', err)
+      alert('Failed to reactivate this account: ' + (err as Error).message)
     }
   }
 
@@ -375,44 +389,6 @@ export function Administration() {
     }
   }
 
-  const handleSaveDept = async () => {
-    try {
-      setSavingDept(true)
-      // Settings are stored locally (no dedicated settings table in DB)
-      // Log the action so there's an audit trail
-      await logActivity({
-        user_id: currentUser?.id,
-        action: 'edit',
-        target_type: 'settings',
-        details: `Updated department settings: ${deptSettings.name} (${deptSettings.code})`,
-      })
-      setDeptSaved(true)
-      setTimeout(() => setDeptSaved(false), 3000)
-    } catch (err) {
-      console.error('Failed to save settings:', err)
-    } finally {
-      setSavingDept(false)
-    }
-  }
-
-  const handleSaveSys = async () => {
-    try {
-      setSavingSys(true)
-      await logActivity({
-        user_id: currentUser?.id,
-        action: 'edit',
-        target_type: 'settings',
-        details: `Updated system config: retention=${sysConfig.retentionDays}d, maxFile=${sysConfig.maxFileSizeMb}MB`,
-      })
-      setSysSaved(true)
-      setTimeout(() => setSysSaved(false), 3000)
-    } catch (err) {
-      console.error('Failed to save system config:', err)
-    } finally {
-      setSavingSys(false)
-    }
-  }
-
   const filteredUsers = users.filter(user => {
     const matchSearch =
       (user.name || '').toLowerCase().includes(search.toLowerCase()) ||
@@ -444,7 +420,7 @@ export function Administration() {
           <div className="flex items-start justify-between gap-4">
             <div>
               <h1 className="text-xl font-bold text-slate-900">Administration</h1>
-              <p className="text-sm text-slate-500 mt-0.5">Manage users, roles, and system settings</p>
+              <p className="text-sm text-slate-500 mt-0.5">Manage users, roles, and view the fixed system rules</p>
             </div>
             <button
               onClick={() => setShowAddUserModal(true)}
@@ -578,7 +554,7 @@ export function Administration() {
                               <button
                                 onClick={() => handleToggleStatus(user.id, user.status)}
                                 className={`text-[10px] font-semibold px-2 py-1 rounded hover:opacity-70 transition-opacity ${STATUS_STYLES[user.status]}`}
-                                title={user.status === 'Active' ? 'Click to deactivate' : 'Click to activate'}
+                                title={user.status === 'Active' ? 'Active — click to deactivate' : 'Inactive — click to reactivate'}
                               >
                                 {user.status}
                               </button>
@@ -595,14 +571,25 @@ export function Administration() {
                                 >
                                   <Edit className="w-4 h-4" />
                                 </button>
-                                <button
-                                  onClick={() => setDeactivatingUser(user)}
-                                  disabled={user.id === currentUser?.id || user.status === 'Inactive'}
-                                  className="p-1.5 text-slate-400 hover:text-amber-600 hover:bg-amber-50 rounded-lg transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
-                                  title={user.id === currentUser?.id ? "Can't deactivate yourself" : user.status === 'Inactive' ? "Already inactive" : "Deactivate user"}
-                                >
-                                  <UserX className="w-4 h-4" />
-                                </button>
+                                {user.status === 'Inactive' ? (
+                                  <button
+                                    onClick={() => handleReactivateUser(user.id, user.name)}
+                                    disabled={user.id === currentUser?.id}
+                                    className="p-1.5 text-slate-400 hover:text-green-600 hover:bg-green-50 rounded-lg transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
+                                    title="Reactivate this account"
+                                  >
+                                    <UserCheck className="w-4 h-4" />
+                                  </button>
+                                ) : (
+                                  <button
+                                    onClick={() => setDeactivatingUser(user)}
+                                    disabled={user.id === currentUser?.id}
+                                    className="p-1.5 text-slate-400 hover:text-amber-600 hover:bg-amber-50 rounded-lg transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
+                                    title={user.id === currentUser?.id ? "Can't deactivate yourself" : 'Deactivate user'}
+                                  >
+                                    <UserX className="w-4 h-4" />
+                                  </button>
+                                )}
                                 <button
                                   onClick={() => openDeleteUserModal(user)}
                                   disabled={user.id === currentUser?.id}
@@ -629,13 +616,10 @@ export function Administration() {
           {/* ── Roles Tab ── */}
           {activeTab === 'roles' && (
             <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <p className="text-sm text-slate-500">Manage system roles and their permissions</p>
-                <button className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium rounded-lg transition-colors">
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  Create Role
-                </button>
-              </div>
+              <p className="text-sm text-slate-500">
+                The system has three fixed roles. Their access is defined in code and enforced by the
+                database, and is shown here read-only.
+              </p>
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 {roles.map(role => (
                   <div key={role.id} className="bg-white rounded-xl border border-slate-200 p-5 hover:shadow-sm transition-shadow">
@@ -643,9 +627,6 @@ export function Administration() {
                       <div className="w-10 h-10 rounded-lg bg-purple-50 flex items-center justify-center">
                         <Shield className="w-5 h-5 text-purple-600" />
                       </div>
-                      <button className="p-1.5 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-lg transition-colors">
-                        <Edit className="w-3.5 h-3.5" />
-                      </button>
                     </div>
                     <h3 className="text-sm font-semibold text-slate-900 mb-1">{role.name}</h3>
                     <p className="text-xs text-slate-500 mb-3">{role.description}</p>
@@ -675,112 +656,40 @@ export function Administration() {
           {/* ── Settings Tab ── */}
           {activeTab === 'settings' && (
             <div className="space-y-4">
-              {/* Department Settings */}
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-4">
+                <p className="text-sm text-amber-800">
+                  These are the rules the system currently runs on. They are fixed in the application and
+                  database, not editable from this screen.
+                </p>
+              </div>
+
+              {/* Project Scope */}
               <div className="bg-white rounded-xl border border-slate-200 p-5">
                 <h2 className="text-sm font-semibold text-slate-900 mb-4 flex items-center gap-2">
                   <Building2 className="w-4 h-4" />
-                  Department Settings
+                  Project Scope
                 </h2>
-                <div className="space-y-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">Department Name</label>
-                    <input
-                      type="text"
-                      value={deptSettings.name}
-                      onChange={e => setDeptSettings({ ...deptSettings, name: e.target.value })}
-                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">Department Code</label>
-                    <input
-                      type="text"
-                      value={deptSettings.code}
-                      onChange={e => setDeptSettings({ ...deptSettings, code: e.target.value })}
-                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <input
-                      type="checkbox"
-                      id="autoApprove"
-                      checked={deptSettings.autoApprove}
-                      onChange={e => setDeptSettings({ ...deptSettings, autoApprove: e.target.checked })}
-                      className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                    />
-                    <label htmlFor="autoApprove" className="text-sm text-slate-700">Enable auto-approval for SOPs</label>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <input
-                      type="checkbox"
-                      id="requireVersioning"
-                      checked={deptSettings.requireVersioning}
-                      onChange={e => setDeptSettings({ ...deptSettings, requireVersioning: e.target.checked })}
-                      className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                    />
-                    <label htmlFor="requireVersioning" className="text-sm text-slate-700">Require version notes for document updates</label>
-                  </div>
-                </div>
-                <div className="flex items-center justify-end gap-2 mt-4 pt-4 border-t border-slate-100">
-                  {deptSaved && <span className="text-xs text-green-600 font-medium">Saved successfully</span>}
-                  <button
-                    onClick={handleSaveDept}
-                    disabled={savingDept}
-                    className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white rounded-lg transition-colors"
-                  >
-                    {savingDept ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                    Save Changes
-                  </button>
-                </div>
+                <ul className="space-y-2 text-sm text-slate-600 list-disc list-inside">
+                  <li>One department: Technical Support. All documents, devices, templates and flows belong to it.</li>
+                  <li>Three fixed roles: Admin, Manager and Support Agent. Assign them in the Users tab.</li>
+                  <li>Managers see and review documents across the department; Support Agents work on their own records.</li>
+                </ul>
               </div>
 
-              {/* System Configuration */}
+              {/* Fixed System Rules */}
               <div className="bg-white rounded-xl border border-slate-200 p-5">
                 <h2 className="text-sm font-semibold text-slate-900 mb-4 flex items-center gap-2">
                   <Settings className="w-4 h-4" />
-                  System Configuration
+                  Fixed System Rules
                 </h2>
-                <div className="space-y-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">Default Document Retention Period (days)</label>
-                    <input
-                      type="number"
-                      value={sysConfig.retentionDays}
-                      onChange={e => setSysConfig({ ...sysConfig, retentionDays: Number(e.target.value) })}
-                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">Maximum File Size (MB)</label>
-                    <input
-                      type="number"
-                      value={sysConfig.maxFileSizeMb}
-                      onChange={e => setSysConfig({ ...sysConfig, maxFileSizeMb: Number(e.target.value) })}
-                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <input
-                      type="checkbox"
-                      id="enableAudit"
-                      checked={sysConfig.enableAudit}
-                      onChange={e => setSysConfig({ ...sysConfig, enableAudit: e.target.checked })}
-                      className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                    />
-                    <label htmlFor="enableAudit" className="text-sm text-slate-700">Enable audit logging</label>
-                  </div>
-                </div>
-                <div className="flex items-center justify-end gap-2 mt-4 pt-4 border-t border-slate-100">
-                  {sysSaved && <span className="text-xs text-green-600 font-medium">Saved successfully</span>}
-                  <button
-                    onClick={handleSaveSys}
-                    disabled={savingSys}
-                    className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white rounded-lg transition-colors"
-                  >
-                    {savingSys ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                    Save Changes
-                  </button>
-                </div>
+                <ul className="space-y-2 text-sm text-slate-600 list-disc list-inside">
+                  <li>Document types are fixed: SOP, Technical Document, Operational Case, Organizational Information.</li>
+                  <li>There is no auto-approval. Every submission waits for a reviewer, and a Manager cannot approve a record they authored.</li>
+                  <li>New versions require a version note. Documents are kept until an Admin deletes them; there is no automatic retention.</li>
+                  <li>Attachments are stored in a private bucket and limited to 10 MB per file; downloads use short-lived signed URLs.</li>
+                  <li>Audit logging is always on and cannot be turned off from the app.</li>
+                  <li>Passwords are set by an administrator. There is no self-service password change, reset or two-factor authentication.</li>
+                </ul>
               </div>
             </div>
           )}

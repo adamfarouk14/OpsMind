@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { getDocumentById } from '../services/documents'
 import { getSignedAttachmentUrl } from '../lib/attachments'
+import { docTypeLabel } from '../lib/templates'
 import {
   ATTACHMENTS_UNAVAILABLE_MESSAGE,
   isAttachmentsSchemaMissing,
@@ -10,6 +11,7 @@ import {
   selectVersionAttachments,
 } from '../services/attachments'
 import { useAuth } from '../contexts/AuthContext'
+import { StructuredFieldsView } from '../components/StructuredFields'
 import type { DocumentAttachment } from '../types/database'
 import {
   ArrowLeft,
@@ -237,7 +239,7 @@ export function VersionDetail() {
                 </div>
                 <div>
                   <p className="text-xs text-slate-400 mb-0.5">Type</p>
-                  <p className="text-sm font-medium text-slate-900">{version.type || doc.type}</p>
+                  <p className="text-sm font-medium text-slate-900">{docTypeLabel(version.type || doc.type)}</p>
                 </div>
               </div>
 
@@ -290,6 +292,14 @@ export function VersionDetail() {
                   {version.description || <span className="text-slate-400 italic">Not recorded for this version</span>}
                 </p>
               </div>
+
+              {/* The answers travel with this version, rendered against the
+                  definition copied when it was written. */}
+              <StructuredFieldsView
+                definition={version.template_fields}
+                values={version.structured_data}
+                title="Template information"
+              />
 
               <div className="bg-white rounded-xl border border-slate-200 p-5">
                 <h2 className="text-sm font-semibold text-slate-900 mb-4">Document Content</h2>

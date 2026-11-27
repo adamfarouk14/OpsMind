@@ -45,6 +45,11 @@ export const PERMISSIONS = {
   SEARCH_KNOWLEDGE: 'search_knowledge',
   USE_AI_ASSISTANT: 'use_ai_assistant',
 
+  // Templates: governing the catalogue is Admin only, using a published
+  // template belongs to every authoring role.
+  VIEW_TEMPLATES: 'view_templates',
+  MANAGE_TEMPLATES: 'manage_templates',
+
   // Operational cases
   CREATE_CASES: 'create_cases',
   EDIT_OWN_CASES: 'edit_own_cases',
@@ -60,6 +65,17 @@ export const PERMISSIONS = {
   // Notifications and reports
   VIEW_OWN_NOTIFICATIONS: 'view_own_notifications',
   VIEW_TEAM_REPORTS: 'view_team_reports',
+
+  // Guided troubleshooting. Authoring, publishing and retiring are elevated;
+  // running a published flow and reading one's own runs belong to everyone.
+  VIEW_TROUBLESHOOTING_FLOWS: 'view_troubleshooting_flows',
+  MANAGE_TROUBLESHOOTING_FLOWS: 'manage_troubleshooting_flows',
+  PUBLISH_TROUBLESHOOTING_FLOWS: 'publish_troubleshooting_flows',
+  RETIRE_TROUBLESHOOTING_FLOWS: 'retire_troubleshooting_flows',
+  DELETE_TROUBLESHOOTING_FLOWS: 'delete_troubleshooting_flows',
+  RUN_TROUBLESHOOTING_FLOWS: 'run_troubleshooting_flows',
+  VIEW_TROUBLESHOOTING_RUNS: 'view_troubleshooting_runs',
+  VIEW_ALL_TROUBLESHOOTING_RUNS: 'view_all_troubleshooting_runs',
 } as const
 
 export type Permission = (typeof PERMISSIONS)[keyof typeof PERMISSIONS]
@@ -98,6 +114,9 @@ const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     PERMISSIONS.SEARCH_KNOWLEDGE,
     PERMISSIONS.USE_AI_ASSISTANT,
 
+    PERMISSIONS.VIEW_TEMPLATES,
+    PERMISSIONS.MANAGE_TEMPLATES,
+
     PERMISSIONS.CREATE_CASES,
     PERMISSIONS.EDIT_OWN_CASES,
     PERMISSIONS.VIEW_ALL_CASES,
@@ -109,10 +128,18 @@ const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     PERMISSIONS.LINK_DEVICES,
 
     PERMISSIONS.VIEW_OWN_NOTIFICATIONS,
+
+    PERMISSIONS.VIEW_TROUBLESHOOTING_FLOWS,
+    PERMISSIONS.MANAGE_TROUBLESHOOTING_FLOWS,
+    PERMISSIONS.PUBLISH_TROUBLESHOOTING_FLOWS,
+    PERMISSIONS.RETIRE_TROUBLESHOOTING_FLOWS,
+    PERMISSIONS.DELETE_TROUBLESHOOTING_FLOWS,
+    PERMISSIONS.RUN_TROUBLESHOOTING_FLOWS,
+    PERMISSIONS.VIEW_TROUBLESHOOTING_RUNS,
+    PERMISSIONS.VIEW_ALL_TROUBLESHOOTING_RUNS,
   ],
 
-  Manager: [
-    PERMISSIONS.CREATE_DOCUMENTS,
+  Manager: [    PERMISSIONS.CREATE_DOCUMENTS,
     PERMISSIONS.EDIT_OWN_DOCUMENTS,
     PERMISSIONS.EDIT_SUPERVISED_DOCUMENTS,
     PERMISSIONS.VIEW_DOCUMENTS,
@@ -129,6 +156,8 @@ const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     PERMISSIONS.SEARCH_KNOWLEDGE,
     PERMISSIONS.USE_AI_ASSISTANT,
 
+    PERMISSIONS.VIEW_TEMPLATES,
+
     PERMISSIONS.CREATE_CASES,
     PERMISSIONS.EDIT_OWN_CASES,
     PERMISSIONS.VIEW_ALL_CASES,
@@ -140,6 +169,16 @@ const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
 
     PERMISSIONS.VIEW_OWN_NOTIFICATIONS,
     PERMISSIONS.VIEW_TEAM_REPORTS,
+
+    // Managers author and retire their own flows and oversee the runs of their
+    // department; deleting a definition stays with Admin.
+    PERMISSIONS.VIEW_TROUBLESHOOTING_FLOWS,
+    PERMISSIONS.MANAGE_TROUBLESHOOTING_FLOWS,
+    PERMISSIONS.PUBLISH_TROUBLESHOOTING_FLOWS,
+    PERMISSIONS.RETIRE_TROUBLESHOOTING_FLOWS,
+    PERMISSIONS.RUN_TROUBLESHOOTING_FLOWS,
+    PERMISSIONS.VIEW_TROUBLESHOOTING_RUNS,
+    PERMISSIONS.VIEW_ALL_TROUBLESHOOTING_RUNS,
   ],
 
   'Support Agent': [
@@ -156,6 +195,8 @@ const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     PERMISSIONS.SEARCH_KNOWLEDGE,
     PERMISSIONS.USE_AI_ASSISTANT,
 
+    PERMISSIONS.VIEW_TEMPLATES,
+
     PERMISSIONS.CREATE_CASES,
     PERMISSIONS.EDIT_OWN_CASES,
 
@@ -165,6 +206,12 @@ const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     PERMISSIONS.LINK_DEVICES,
 
     PERMISSIONS.VIEW_OWN_NOTIFICATIONS,
+
+    // Agents run flows and read back their own history; authoring and
+    // publication never reach them.
+    PERMISSIONS.VIEW_TROUBLESHOOTING_FLOWS,
+    PERMISSIONS.RUN_TROUBLESHOOTING_FLOWS,
+    PERMISSIONS.VIEW_TROUBLESHOOTING_RUNS,
   ],
 }
 
@@ -217,4 +264,50 @@ export function canReviewRecord(
 
 export function canHardDelete(subject: PermissionSubject): boolean {
   return roleHasPermission(subject.role, PERMISSIONS.HARD_DELETE_DOCUMENTS)
+}
+
+// Documents the signed-in user may actually act on as a reviewer. Shared by
+// the Approvals page, the dashboard card and the sidebar badge so the numbers
+// never disagree.
+export function reviewableDocuments<T extends { status?: string; owner_id?: string | null }>(
+  subject: PermissionSubject,
+  documents: T[],
+): T[] {
+  return documents.filter(
+    doc => doc.status === 'In Review' && canReviewRecord(subject, doc),
+  )
+}
+
+export type ReviewableRevision = {
+  author_id?: string | null
+  document?: { owner_id?: string | null } | null
+}
+
+// A proposed new version is reviewed under the same rule; the author of the
+// revision is the person whose submission it is.
+export function reviewableRevisions<T extends ReviewableRevision>(
+  subject: PermissionSubject,
+  revisions: T[],
+): T[] {
+  return revisions.filter(rev =>
+    canReviewRecord(subject, { owner_id: rev.document?.owner_id, author_id: rev.author_id }),
+  )
+}
+
+// The complete review queue quoted by the sidebar badge, the dashboard cards
+// and the approvals page, so all three show one number for one dataset.
+export function pendingReviewCount(
+  subject: PermissionSubject,
+  documents: Array<{ status?: string; owner_id?: string | null }>,
+  revisions: ReviewableRevision[],
+): number {
+  return reviewableDocuments(subject, documents).length + reviewableRevisions(subject, revisions).length
+}
+
+// Mirrors public.can_author_flow(): a Manager governs the flows their own
+// account created, Admin governs every flow, and nobody else governs any.
+export function canAuthorFlow(subject: PermissionSubject, createdBy: string | null | undefined): boolean {
+  if (!roleHasPermission(subject.role, PERMISSIONS.MANAGE_TROUBLESHOOTING_FLOWS)) return false
+  if (subject.role === 'Admin') return true
+  return Boolean(subject.id && subject.id === createdBy)
 }

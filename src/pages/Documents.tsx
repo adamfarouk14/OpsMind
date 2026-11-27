@@ -7,7 +7,8 @@ import { submitForApproval } from '../services/approvals'
 import { logActivity } from '../services/activityLogs'
 import { useAuth } from '../contexts/AuthContext'
 import { DEVICES_UNAVAILABLE_MESSAGE } from '../lib/devices'
-import { PERMISSIONS } from '../lib/permissions'
+import { DOC_TYPE_LABELS, docTypeLabel } from '../lib/templates'
+import { PERMISSIONS, canEditRecord } from '../lib/permissions'
 import {
   Plus,
   Search,
@@ -39,7 +40,7 @@ const DOC_TYPES: { label: string; value: DocType | 'All'; icon: React.ElementTyp
   { label: 'SOP', value: 'SOP', icon: FileCheck, color: 'text-blue-600' },
   { label: 'Technical Document', value: 'Technical Document', icon: BookOpen, color: 'text-teal-600' },
   { label: 'Operational Case', value: 'Operational Case', icon: Briefcase, color: 'text-orange-500' },
-  { label: 'Org Info', value: 'Org Info', icon: Building2, color: 'text-slate-500' },
+  { label: DOC_TYPE_LABELS['Org Info'], value: 'Org Info', icon: Building2, color: 'text-slate-500' },
 ]
 
 const STATUS_STYLES: Record<DocStatus, string> = {
@@ -73,6 +74,10 @@ function ActionsMenu({ doc, onClose, onDeleted }: { doc: any; onClose: () => voi
   const [submitting, setSubmitting] = useState(false)
   // Physically deleting a document also removes its files, which only an Admin may do.
   const canDelete = can(PERMISSIONS.HARD_DELETE_DOCUMENTS)
+  const canEdit = canEditRecord({ role: user?.role, id: user?.id }, doc.owner_id)
+  const canSubmit =
+    can(PERMISSIONS.SUBMIT_FOR_APPROVAL) &&
+    (user?.role === 'Admin' || user?.role === 'Manager' || user?.id === doc.owner_id)
 
   const handleDownload = () => {
     if (!doc) return
@@ -130,7 +135,7 @@ function ActionsMenu({ doc, onClose, onDeleted }: { doc: any; onClose: () => voi
         target_id: doc.id,
         target_title: doc.title,
         target_code: doc.code,
-        details: `Deleted ${doc.type}: ${doc.title}`,
+        details: `Deleted ${docTypeLabel(doc.type)}: ${doc.title}`,
       })
       onDeleted(doc.id)
       if (keptFiles.length > 0) {
@@ -157,14 +162,16 @@ function ActionsMenu({ doc, onClose, onDeleted }: { doc: any; onClose: () => voi
         <Eye className="w-3.5 h-3.5" />
         View Document
       </button>
-      <button
-        onClick={() => { navigate(`/documents/${doc.id}/edit`); onClose() }}
-        className="w-full flex items-center gap-2.5 px-3.5 py-2 text-[12px] font-medium text-slate-700 hover:bg-slate-50 transition-colors"
-      >
-        <Pencil className="w-3.5 h-3.5" />
-        Edit
-      </button>
-      {(doc.status === 'Draft' || doc.status === 'Rejected') && (
+      {canEdit && (
+        <button
+          onClick={() => { navigate(`/documents/${doc.id}/edit`); onClose() }}
+          className="w-full flex items-center gap-2.5 px-3.5 py-2 text-[12px] font-medium text-slate-700 hover:bg-slate-50 transition-colors"
+        >
+          <Pencil className="w-3.5 h-3.5" />
+          Edit
+        </button>
+      )}
+      {(doc.status === 'Draft' || doc.status === 'Rejected') && canSubmit && (
         <button
           onClick={handleSubmitForApproval}
           disabled={submitting}
@@ -327,7 +334,7 @@ export function Documents() {
             <div>
               <h1 className="text-xl font-bold text-slate-900">Documents</h1>
               <p className="text-[13px] text-slate-500 mt-0.5">
-                {documents.length} documents · SOPs, Technical Documents, Operational Cases & Org Info
+                {documents.length} documents · SOPs, Technical Documents, Operational Cases & Organizational Information
               </p>
             </div>
             <button
@@ -560,7 +567,7 @@ export function Documents() {
                         {/* type */}
                         <td className="py-3.5 px-3">
                           <span className={`text-[10px] font-semibold px-2 py-1 rounded ${TYPE_STYLES[typeKey]}`}>
-                            {doc.type}
+                            {docTypeLabel(doc.type)}
                           </span>
                         </td>
 

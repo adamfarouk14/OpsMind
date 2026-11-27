@@ -14,24 +14,23 @@ import {
   Plus,
   ChevronRight,
   RefreshCw,
-  Filter,
   ArrowRight,
   Zap,
   Loader2
 } from 'lucide-react'
 import { getDocuments } from '../services/documents'
-import { getPendingApprovals } from '../services/approvals'
 import { getActivityLogs } from '../services/activityLogs'
+import { getPendingRevisions, type RevisionCandidate } from '../services/revisions'
+import { PERMISSIONS, reviewableDocuments, reviewableRevisions } from '../lib/permissions'
+import { docTypeLabel, docTypePluralLabel } from '../lib/templates'
 import { supabase } from '../lib/supabase'
-
-
-
-
-// chart data will be generated from live activity logs inside the component
-
-
-
-
+import {
+  RANGE_CONFIG,
+  TIME_RANGES as RANGES,
+  buildTimeBuckets as buildBuckets,
+  rangeStart,
+  type TimeRange,
+} from '../lib/timeRange'
 
 // quick actions
 const quickActions = [
@@ -41,7 +40,7 @@ const quickActions = [
     icon: FilePlus,
     iconBg: 'bg-blue-50',
     iconColor: 'text-blue-600',
-    href: '/documents/create',
+    href: '/documents/create?type=SOP',
   },
   {
     name: 'New Technical Document',
@@ -49,7 +48,7 @@ const quickActions = [
     icon: FileText,
     iconBg: 'bg-teal-50',
     iconColor: 'text-teal-600',
-    href: '/documents/create',
+    href: `/documents/create?type=${encodeURIComponent('Technical Document')}`,
   },
   {
     name: 'Log Operational Case',
@@ -57,7 +56,7 @@ const quickActions = [
     icon: AlertCircle,
     iconBg: 'bg-orange-50',
     iconColor: 'text-orange-500',
-    href: '/documents/create',
+    href: `/documents/create?type=${encodeURIComponent('Operational Case')}`,
   },
   {
     name: 'Browse Documents',
@@ -71,29 +70,32 @@ const quickActions = [
 
 export function Dashboard() {
   const navigate = useNavigate()
-  const { user } = useAuth()
+  const { user, can } = useAuth()
   const [loading, setLoading] = useState(true)
   const [documents, setDocuments] = useState<any[]>([])
-  const [pendingApprovals, setPendingApprovals] = useState<any[]>([])
   const [activityLogs, setActivityLogs] = useState<any[]>([])
-  const [allLogs, setAllLogs] = useState<any[]>([])
+  const [rangeLogs, setRangeLogs] = useState<any[]>([])
   const [revisionCount, setRevisionCount] = useState(0)
+  const [pendingRevisions, setPendingRevisions] = useState<RevisionCandidate[]>([])
+  const [range, setRange] = useState<TimeRange>('30D')
+  const [documentsTab, setDocumentsTab] = useState<'added' | 'updated'>('added')
 
   useEffect(() => {
     async function loadData() {
       try {
-        const [docs, approvals, logs, allLogsData, versionsResult] = await Promise.all([
+        const since = rangeStart(range).toISOString()
+        const [docs, logs, rangeData, versionsResult, revisions] = await Promise.all([
           getDocuments(),
-          getPendingApprovals(),
           getActivityLogs(5),
-          getActivityLogs(500),
+          getActivityLogs(1000, since),
           supabase.from('document_versions').select('id', { count: 'exact', head: true }),
+          getPendingRevisions().catch(() => [] as RevisionCandidate[]),
         ])
         setDocuments(docs)
-        setPendingApprovals(approvals)
         setActivityLogs(logs)
-        setAllLogs(allLogsData)
+        setRangeLogs(rangeData)
         setRevisionCount(versionsResult.count || 0)
+        setPendingRevisions(revisions)
       } catch (err) {
         console.error('Failed to load dashboard data:', err)
       } finally {
@@ -101,44 +103,53 @@ export function Dashboard() {
       }
     }
     loadData()
-  }, [])
+  }, [range])
 
-  // Live chart data from activity logs (last 8 weeks)
+  // Every metric below comes from rows the current user is allowed to read.
+  const reviewable = reviewableDocuments({ role: user?.role, id: user?.id }, documents)
+  const reviewableRev = reviewableRevisions({ role: user?.role, id: user?.id }, pendingRevisions)
+  // The queue the approvals page works on: submissions plus proposed versions.
+  const reviewQueueSize = reviewable.length + reviewableRev.length
+  const reviewQueueEntries = [
+    ...reviewable.map(d => ({ title: d.title, code: d.code })),
+    ...reviewableRev.map(r => ({
+      title: `${r.document?.title ?? 'Document'} · ${r.version}`,
+      code: r.document?.code ?? 'Revision',
+    })),
+  ]
+
   const chartData = (() => {
-    const weeks = []
-    const now = new Date()
-    for (let i = 7; i >= 0; i--) {
-      const weekStart = new Date(now)
-      weekStart.setDate(now.getDate() - i * 7 - 6)
-      weekStart.setHours(0, 0, 0, 0)
-      const weekEnd = new Date(now)
-      weekEnd.setDate(now.getDate() - i * 7)
-      weekEnd.setHours(23, 59, 59, 999)
-      const inWeek = allLogs.filter(l => {
+    return buildBuckets(range).map(bucket => {
+      const inBucket = rangeLogs.filter(l => {
         const d = new Date(l.created_at)
-        return d >= weekStart && d <= weekEnd
+        return d >= bucket.start && d <= bucket.end
       })
-      weeks.push({
-        week: i === 0 ? 'This Week' : `Week ${8 - i}`,
-        created: inWeek.filter(l => l.action === 'create').length,
-        updated: inWeek.filter(l => l.action === 'edit').length,
-      })
-    }
-    return weeks
+      return {
+        label: bucket.label,
+        created: inBucket.filter(l => l.action === 'create').length,
+        updated: inBucket.filter(l => l.action === 'edit').length,
+      }
+    })
   })()
 
   const maxVal = Math.max(...chartData.flatMap(d => [d.created, d.updated]), 1)
+
+  const typeCounts = documents.reduce<Record<string, number>>((acc, doc) => {
+    acc[doc.type] = (acc[doc.type] || 0) + 1
+    return acc
+  }, {})
+  const typesInUse = Object.keys(typeCounts).length
 
   const metrics = [
     {
       title: 'TOTAL DOCUMENTS',
       value: documents.length.toString(),
-      badge: `${documents.length} documents in system`,
+      badge: `${documents.length} documents visible to your account`,
       badgeColor: 'text-green-600 bg-green-50',
       sub: [
-        `${documents.filter(d => d.type === 'SOP').length} SOPs`,
-        `${documents.filter(d => d.type === 'Technical Document').length} Tech Docs`,
-        `${documents.filter(d => d.type === 'Operational Case').length} Cases`,
+        `${documents.filter(d => d.status === 'Approved').length} Approved`,
+        `${reviewable.length} Awaiting Your Review`,
+        `${documents.filter(d => d.status === 'Draft').length} Draft`,
       ],
       icon: FileText,
       iconBg: 'bg-blue-50',
@@ -147,44 +158,48 @@ export function Dashboard() {
     },
     {
       title: 'PENDING APPROVALS',
-      value: pendingApprovals.length.toString(),
-      badge: null,
-      sub: pendingApprovals.slice(0, 2).map(d => d.title),
+      value: reviewQueueSize.toString(),
+      badge: can(PERMISSIONS.REVIEW_DOCUMENTS)
+        ? `${reviewQueueSize} ready for your review`
+        : 'Your role does not review documents',
+      badgeColor: can(PERMISSIONS.REVIEW_DOCUMENTS) ? 'text-orange-600 bg-orange-50' : 'text-slate-500 bg-slate-100',
+      sub: reviewQueueEntries.slice(0, 2).map(e => e.title),
       icon: Clock,
       iconBg: 'bg-orange-50',
       iconColor: 'text-orange-500',
       accent: 'border-t-orange-500',
-      subBadges: pendingApprovals.slice(0, 2).map(d => ({
-        label: d.code,
+      subBadges: reviewQueueEntries.slice(0, 2).map(e => ({
+        label: e.code,
         color: 'bg-orange-100 text-orange-700',
       })),
     },
     {
       title: 'DOCUMENTS BY TYPE',
-      value: '4 Types',
+      value: `${typesInUse} ${typesInUse === 1 ? 'Type' : 'Types'}`,
       badge: null,
-      sub: [
-        `${documents.filter(d => d.type === 'SOP').length} SOPs`,
-        `${documents.filter(d => d.type === 'Technical Document').length} Tech Docs`,
-        `${documents.filter(d => d.type === 'Org Info').length} Org Docs`,
-      ],
+      sub: Object.entries(typeCounts)
+        .sort((a, b) => b[1] - a[1])
+        .map(([type, count]) => `${count} ${docTypePluralLabel(type)}`),
       icon: FolderKanban,
       iconBg: 'bg-teal-50',
       iconColor: 'text-teal-600',
       accent: 'border-t-teal-500',
-      bar: [
-        { label: 'SOPs', pct: documents.length > 0 ? Math.round((documents.filter(d => d.type === 'SOP').length / documents.length) * 100) : 0, color: 'bg-blue-500' },
-        { label: 'Tech', pct: documents.length > 0 ? Math.round((documents.filter(d => d.type === 'Technical Document').length / documents.length) * 100) : 0, color: 'bg-teal-500' },
-        { label: 'Org', pct: documents.length > 0 ? Math.round((documents.filter(d => d.type === 'Org Info').length / documents.length) * 100) : 0, color: 'bg-slate-300' },
-        { label: 'Other', pct: documents.length > 0 ? Math.round((documents.filter(d => d.type === 'Operational Case').length / documents.length) * 100) : 0, color: 'bg-purple-400' },
-      ],
+      bar: Object.entries(typeCounts)
+        .sort((a, b) => b[1] - a[1])
+        .map(([type, count], index) => ({
+          label: docTypeLabel(type),
+          pct: documents.length > 0 ? Math.round((count / documents.length) * 100) : 0,
+          color: ['bg-blue-500', 'bg-teal-500', 'bg-orange-400', 'bg-slate-300'][index] || 'bg-slate-300',
+        })),
     },
     {
       title: 'DOCUMENT REVISIONS',
       value: revisionCount.toString(),
       badge: revisionCount > 0 ? `${revisionCount} version records` : 'No revisions yet',
       badgeColor: 'text-green-600 bg-green-50',
-      sub: ['Across all support', 'teams', 'version history'],
+      sub: revisionCount > 0
+        ? [`Saved versions of the ${documents.length} documents you can access`]
+        : ['No version has been published yet'],
       icon: GitBranch,
       iconBg: 'bg-purple-50',
       iconColor: 'text-purple-600',
@@ -204,7 +219,12 @@ export function Dashboard() {
     avatarBg: log.users?.avatar_color || 'bg-slate-100 text-slate-600',
   }))
 
-  const recentDocuments = documents.slice(0, 4).map(doc => ({
+  const sortedDocuments = [...documents].sort((a, b) =>
+    new Date(documentsTab === 'added' ? b.created_at : b.updated_at).getTime() -
+    new Date(documentsTab === 'added' ? a.created_at : a.updated_at).getTime()
+  )
+
+  const recentDocuments = sortedDocuments.slice(0, 4).map(doc => ({
     id: doc.id,
     title: doc.title,
     code: `${doc.code} • ${doc.description?.slice(0, 30) || ''}`,
@@ -239,13 +259,8 @@ export function Dashboard() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-slate-900">Welcome back, {user?.name || 'there'}</h1>
-          <div className="flex items-center flex-wrap gap-1.5 mt-1 text-[13px] text-slate-500">
-            <button className="text-blue-600 hover:underline font-medium">Technical Support Knowledge Base</button>
-            <ChevronRight className="w-3.5 h-3.5" />
-            <button className="text-blue-600 hover:underline font-medium">POS & Device Support Resources</button>
-            <ChevronRight className="w-3.5 h-3.5" />
-          </div>
-          <p className="text-[12px] text-slate-400 mt-0.5">{documents.length} Active Documents</p>
+          <p className="text-[13px] text-slate-500 mt-1">Technical Support Knowledge Base</p>
+          <p className="text-[12px] text-slate-400 mt-0.5">{documents.length} documents you can access</p>
         </div>
         <div className="flex items-center gap-2">
           <button onClick={() => navigate('/search')} className="flex items-center gap-1.5 px-3 py-2 text-[13px] border border-slate-200 bg-white hover:bg-slate-50 rounded-lg font-medium text-slate-700 transition-colors">
@@ -337,11 +352,12 @@ export function Dashboard() {
               <p className="text-[11px] text-slate-400 mt-0.5">Documents created vs. documents updated over time</p>
             </div>
             <div className="flex items-center gap-1">
-              {['30D','90D','1Y'].map(t => (
+              {RANGES.map(t => (
                 <button
                   key={t}
+                  onClick={() => setRange(t)}
                   className={`text-[11px] font-medium px-2 py-0.5 rounded transition-colors ${
-                    t === '30D'
+                    t === range
                       ? 'bg-blue-50 text-blue-600'
                       : 'text-slate-500 hover:bg-slate-50'
                   }`}
@@ -363,7 +379,7 @@ export function Dashboard() {
               const updatedH = Math.round((d.updated / maxVal) * 160)
               const isCurrent = i === chartData.length - 1
               return (
-                <div key={d.week} className="flex-1 flex flex-col items-center gap-1">
+                <div key={`${d.label}-${i}`} className="flex-1 flex flex-col items-center gap-1">
                   <div className="flex items-end gap-0.5 w-full justify-center">
                     <div
                       className={`w-[42%] rounded-t-sm transition-all ${isCurrent ? 'bg-blue-600' : 'bg-blue-300'}`}
@@ -375,7 +391,7 @@ export function Dashboard() {
                     />
                   </div>
                   <span className={`text-[9px] text-center leading-tight ${isCurrent ? 'text-blue-600 font-semibold' : 'text-slate-400'}`}>
-                    {d.week.replace(' (Current)', '')}
+                    {d.label}
                   </span>
                 </div>
               )
@@ -396,7 +412,7 @@ export function Dashboard() {
               <div className="w-3 h-2 rounded-sm bg-blue-200" />
               <span className="text-[11px] text-slate-500">Documents Updated / Revised</span>
             </div>
-            <span className="ml-auto text-[11px] text-slate-400">Showing activity over past 8 weeks</span>
+            <span className="ml-auto text-[11px] text-slate-400">Showing {RANGE_CONFIG[range].caption}</span>
           </div>
         </div>
 
@@ -443,24 +459,22 @@ export function Dashboard() {
           {/* tabs */}
           <div className="flex items-center justify-between px-5 pt-4 pb-0 border-b border-slate-100">
             <div className="flex gap-1">
-              {['Recently Added Documents', 'Recently Updated Documents'].map((tab, i) => (
+              {([['added', 'Recently Added Documents'], ['updated', 'Recently Updated Documents']] as const).map(([key, tab]) => (
                 <button
-                  key={tab}
+                  key={key}
+                  onClick={() => setDocumentsTab(key)}
                   className={`flex items-center gap-1.5 px-3 py-2 text-[12px] font-medium border-b-2 transition-colors -mb-px ${
-                    i === 0
+                    documentsTab === key
                       ? 'border-blue-600 text-blue-600'
                       : 'border-transparent text-slate-500 hover:text-slate-700'
                   }`}
                 >
-                  {i === 0 ? <RefreshCw className="w-3 h-3" /> : <Clock className="w-3 h-3" />}
+                  {key === 'added' ? <RefreshCw className="w-3 h-3" /> : <Clock className="w-3 h-3" />}
                   {tab}
                 </button>
               ))}
             </div>
             <div className="flex items-center gap-1.5 pb-2">
-              <button className="p-1.5 text-slate-400 hover:text-slate-600 hover:bg-slate-50 rounded transition-colors">
-                <Filter className="w-3.5 h-3.5" />
-              </button>
               <span className="text-[11px] text-slate-400">Showing {recentDocuments.length} of {documents.length} documents</span>
             </div>
           </div>
@@ -484,7 +498,7 @@ export function Dashboard() {
                       <p className="text-[11px] text-slate-400 mt-0.5 leading-tight">{doc.code}</p>
                     </td>
                     <td className="py-3 px-3">
-                      <span className={`text-[10px] font-semibold px-2 py-1 rounded ${doc.typeColor}`}>{doc.type}</span>
+                      <span className={`text-[10px] font-semibold px-2 py-1 rounded ${doc.typeColor}`}>{docTypeLabel(doc.type)}</span>
                     </td>
                     <td className="py-3 px-3 text-[12px] text-slate-600 font-medium">{doc.version}</td>
                     <td className="py-3 px-3 hidden md:table-cell">
@@ -519,7 +533,6 @@ export function Dashboard() {
         <div className="bg-white rounded-xl border border-slate-200 p-5 flex flex-col">
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-[14px] font-semibold text-slate-800">Recent Activity Log</h2>
-            <span className="text-[10px] font-semibold px-2 py-0.5 bg-green-50 text-green-600 rounded-full">Live updates</span>
           </div>
 
           <div className="flex-1 space-y-3">
@@ -541,11 +554,13 @@ export function Dashboard() {
             ))}
           </div>
 
-          <div className="pt-3 border-t border-slate-100 mt-3">
-            <button onClick={() => navigate('/activity-logs')} className="flex items-center gap-1 text-[12px] text-blue-600 hover:underline font-medium">
-              View full activity log <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
+          {can(PERMISSIONS.VIEW_AUDIT_LOGS) && (
+            <div className="pt-3 border-t border-slate-100 mt-3">
+              <button onClick={() => navigate('/activity-logs')} className="flex items-center gap-1 text-[12px] text-blue-600 hover:underline font-medium">
+                View full activity log <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
         </div>
       </div>
 

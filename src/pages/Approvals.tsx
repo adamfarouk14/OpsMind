@@ -5,7 +5,8 @@ import { approveRevision, getPendingRevisions, rejectRevision, type RevisionCand
 import { getDocuments } from '../services/documents'
 import { logActivity } from '../services/activityLogs'
 import { useAuth } from '../contexts/AuthContext'
-import { PERMISSIONS, canReviewRecord } from '../lib/permissions'
+import { PERMISSIONS, canReviewRecord, pendingReviewCount } from '../lib/permissions'
+import { docTypeLabel } from '../lib/templates'
 import type { DocStatus } from '../types/database'
 import {
   CheckCircle,
@@ -78,6 +79,10 @@ export function Approvals() {
   const pendingDocs = documents.filter(doc => doc.status === 'In Review')
   const approvedDocs = documents.filter(doc => doc.status === 'Approved')
   const rejectedDocs = documents.filter(doc => doc.status === 'Rejected')
+
+  // Same rule as the sidebar badge and the dashboard card: only submissions
+  // this account may actually decide.
+  const reviewQueueCount = pendingReviewCount({ role: user?.role, id: user?.id }, documents, revisions)
 
   const filteredDocs = activeStatus === 'All'
     ? documents
@@ -223,7 +228,7 @@ export function Approvals() {
             <div className="flex items-center gap-2">
               <div className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 border border-amber-200 rounded-lg">
                 <Clock className="w-4 h-4 text-amber-600" />
-                <span className="text-sm font-semibold text-amber-700">{pendingDocs.length + revisions.length} Pending</span>
+                <span className="text-sm font-semibold text-amber-700">{reviewQueueCount} Ready for You</span>
               </div>
             </div>
           </div>
@@ -372,7 +377,7 @@ export function Approvals() {
                             {doc.status}
                           </span>
                         </div>
-                        <p className="text-xs text-slate-500 mb-2">{doc.code} · {doc.type}</p>
+                        <p className="text-xs text-slate-500 mb-2">{doc.code} · {docTypeLabel(doc.type)}</p>
                         <p className="text-xs text-slate-600 line-clamp-2">{doc.description}</p>
 
                         {/* metadata */}

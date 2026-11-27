@@ -15,7 +15,7 @@ import { findPendingRevision } from './revisions'
 import { isVersionNewer, nextVersionStamp } from '../lib/versions'
 import { PERMISSIONS, canEditRecord } from '../lib/permissions'
 import { getActor, requirePermission } from '../lib/session'
-import type { DocType, DocStatus, DocumentWithOwner, DocumentWithVersions, DocumentWithApprovals } from '../types/database'
+import type { DocType, DocStatus, DocumentWithOwner, DocumentWithVersions, DocumentWithApprovals, StructuredValues, TemplateFieldSnapshot } from '../types/database'
 
 // Access control:
 // Admin/Manager can see all document statuses.
@@ -112,6 +112,9 @@ export async function createDocument(document: {
   tags: string[]
   status: DocStatus
   owner_id: string
+  template_id?: string | null
+  template_fields?: TemplateFieldSnapshot[] | null
+  structured_data?: StructuredValues | null
 }) {
   const actor = await requirePermission(PERMISSIONS.CREATE_DOCUMENTS, 'Your role cannot create documents.')
   if (actor.id !== document.owner_id) {
@@ -137,6 +140,9 @@ export async function updateDocument(id: string, updates: {
   content?: string
   tags?: string[]
   status?: DocStatus
+  template_id?: string | null
+  template_fields?: TemplateFieldSnapshot[] | null
+  structured_data?: StructuredValues | null
 }) {
   const actor = await getActor()
   const { data: existing, error: readError } = await supabase
@@ -308,6 +314,9 @@ export async function createDocumentVersion(documentId: string, version: {
   tags?: string[] | null
   file_path?: string | null
   file_name?: string | null
+  template_id?: string | null
+  template_fields?: TemplateFieldSnapshot[] | null
+  structured_data?: StructuredValues | null
 }) {
   const actor = await requirePermission(PERMISSIONS.CREATE_VERSION, 'Your role cannot create document versions.')
   if (version.author_id !== actor.id) {
@@ -370,7 +379,7 @@ export async function restoreDocumentVersion(
   const [{ data: liveDoc, error: liveError }, { data: history, error: historyError }] = await Promise.all([
     supabase
       .from('documents')
-      .select('title, code, type, version, description, content, tags, status, owner_id')
+      .select('title, code, type, version, description, content, tags, status, owner_id, template_id, template_fields, structured_data')
       .eq('id', documentId)
       .single(),
     supabase.from('document_versions').select('*').eq('document_id', documentId),
@@ -415,6 +424,11 @@ export async function restoreDocumentVersion(
     tags: source.tags,
     file_path: source.file_path,
     file_name: source.file_name,
+    // A restore moves a snapshot forward, so its structured answers and the
+    // definition they were given under travel with it.
+    template_id: source.template_id ?? null,
+    template_fields: source.template_fields ?? null,
+    structured_data: source.structured_data ?? null,
   })
 
   // The live row is left alone while the restored revision is awaiting its decision.
@@ -430,6 +444,9 @@ export async function restoreDocumentVersion(
       description: source.description ?? liveDoc.description,
       content,
       tags: source.tags ?? liveDoc.tags,
+      template_id: source.template_id ?? liveDoc.template_id ?? null,
+      template_fields: source.template_fields ?? liveDoc.template_fields ?? null,
+      structured_data: source.structured_data ?? liveDoc.structured_data ?? null,
     })
   }
 

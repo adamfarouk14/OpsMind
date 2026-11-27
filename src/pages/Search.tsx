@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { getDocuments, searchDocuments } from '../services/documents'
 import type { DocType } from '../types/database'
+import { DOC_TYPES, docTypeLabel } from '../lib/templates'
 import {
   Search as SearchIcon,
   FileText,
@@ -17,10 +18,10 @@ import {
 } from 'lucide-react'
 
 const TYPE_CONFIG: Record<DocType, { icon: React.ElementType; color: string; label: string }> = {
-  SOP: { icon: FileText, color: 'bg-blue-100 text-blue-700', label: 'SOP' },
-  'Technical Document': { icon: BookOpen, color: 'bg-teal-100 text-teal-700', label: 'Technical' },
-  'Operational Case': { icon: Briefcase, color: 'bg-orange-100 text-orange-700', label: 'Case' },
-  'Org Info': { icon: Building2, color: 'bg-slate-100 text-slate-600', label: 'Org' },
+  SOP: { icon: FileText, color: 'bg-blue-100 text-blue-700', label: docTypeLabel('SOP') },
+  'Technical Document': { icon: BookOpen, color: 'bg-teal-100 text-teal-700', label: docTypeLabel('Technical Document') },
+  'Operational Case': { icon: Briefcase, color: 'bg-orange-100 text-orange-700', label: docTypeLabel('Operational Case') },
+  'Org Info': { icon: Building2, color: 'bg-slate-100 text-slate-600', label: docTypeLabel('Org Info') },
 }
 
 export function Search() {
@@ -129,7 +130,7 @@ export function Search() {
       {/* type filter */}
       <div className="flex items-center gap-1.5 flex-wrap">
         <Filter className="w-4 h-4 text-slate-400" />
-        {(['All', 'SOP', 'Technical Document', 'Operational Case', 'Org Info'] as const).map(type => (
+        {(['All', ...DOC_TYPES]).map(type => (
           <button
             key={type}
             onClick={() => setActiveType(type as DocType | 'All')}
@@ -139,7 +140,7 @@ export function Search() {
                 : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
             }`}
           >
-            {type}
+            {type === 'All' ? 'All' : docTypeLabel(type)}
           </button>
         ))}
       </div>

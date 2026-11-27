@@ -1,14 +1,27 @@
 import { useState, useEffect } from 'react'
 import { useParams, useNavigate, useLocation } from 'react-router-dom'
-import type { DocType } from '../types/database'
+import type { DocType, StructuredValues, TemplateWithFields } from '../types/database'
 import { getDocumentById, updateDocument, createDocumentVersion } from '../services/documents'
 import { findPendingRevision } from '../services/revisions'
 import { getDevicesForDocument, syncDocumentDevices, isDevicesSchemaMissing } from '../services/devices'
+import {
+  dropUnmatched,
+  emptyStructuredValues,
+  getSystemTemplateForType,
+  isTemplatesSchemaMissing,
+  orphanedFieldKeys,
+  prepareStructuredPayload,
+  snapshotFields,
+  validateStructuredValues,
+} from '../services/templates'
 import { nextVersionStamp } from '../lib/versions'
 import { logActivity } from '../services/activityLogs'
 import { useAuth } from '../contexts/AuthContext'
 import { DevicePicker } from '../components/DevicePicker'
+import { SystemTemplateSection } from '../components/StructuredFields'
+import { activeFields, coreFieldsAsFields } from '../lib/systemTemplates'
 import { DEVICES_UNAVAILABLE_MESSAGE } from '../lib/devices'
+import { DOC_TYPE_LABELS, DOC_TYPES, docTypeLabel } from '../lib/templates'
 import {
   attachmentFileName,
   buildAttachmentPath,
@@ -16,8 +29,8 @@ import {
   storeAttachmentForRevision,
   validateAttachmentFile,
 } from '../services/attachments'
-import { PERMISSIONS } from '../lib/permissions'
-import { ArrowLeft, Save, X, AlertCircle, ChevronDown, GitBranch, Loader2, Upload } from 'lucide-react'
+import { PERMISSIONS, canEditRecord } from '../lib/permissions'
+import { ArrowLeft, Layers, Save, X, AlertCircle, ChevronDown, GitBranch, Loader2, Upload } from 'lucide-react'
 
 export function EditDocument() {
   const { id } = useParams()
@@ -52,6 +65,11 @@ export function EditDocument() {
   const [devicesError, setDevicesError] = useState<string | null>(null)
   const [devicesUnavailable, setDevicesUnavailable] = useState(false)
   const [pendingRevision, setPendingRevision] = useState<{ id: string; version: string } | null>(null)
+
+  const [systemTemplate, setSystemTemplate] = useState<TemplateWithFields | null>(null)
+  const [structured, setStructured] = useState<StructuredValues>({})
+  const [structuredErrors, setStructuredErrors] = useState<Record<string, string>>({})
+  const [templatesUnavailable, setTemplatesUnavailable] = useState(false)
 
   // Reads the stored links so a failed read is never shown as an empty list.
   const loadLinkedDevices = async () => {
@@ -91,6 +109,10 @@ export function EditDocument() {
           setCreateNewVersion(true)
         }
 
+        // Answers recorded under this record's own definition open for editing as
+        // they are; keys the current template no longer lists stay on the record.
+        setStructured(documentData.structured_data || {})
+
         const pending = findPendingRevision(
           documentData.versions as Array<{ id: string; version: string; status?: string | null }>,
           documentData.version
@@ -108,6 +130,42 @@ export function EditDocument() {
     }
     loadData()
   }, [id])
+
+  // The definition follows the type the record is being saved as, so a type
+  // change swaps the questions instead of offering a template to pick.
+  useEffect(() => {
+    if (!doc) return
+    let cancelled = false
+    async function loadTemplate() {
+      try {
+        const template = await getSystemTemplateForType(form.type)
+        if (cancelled) return
+        setSystemTemplate(template)
+        setTemplatesUnavailable(false)
+      } catch (err) {
+        if (cancelled) return
+        if (isTemplatesSchemaMissing(err)) setTemplatesUnavailable(true)
+        else console.error('Failed to load the system template:', err)
+        setSystemTemplate(null)
+      }
+    }
+    loadTemplate()
+    return () => { cancelled = true }
+  }, [doc?.id, form.type])
+
+  // Until the seed migration runs the questions come from the application
+  // definition, so an existing record can still be edited without losing data.
+  const templateFields = systemTemplate
+    ? activeFields(systemTemplate.fields)
+    : coreFieldsAsFields(form.type)
+  const unmatchedKeys = orphanedFieldKeys(templateFields, structured)
+
+  useEffect(() => {
+    setStructured(prev => ({ ...emptyStructuredValues(templateFields), ...prev }))
+    setStructuredErrors({})
+    // Depending on the key list rather than the object keeps answers across a
+    // reload that returns the same definition.
+  }, [systemTemplate?.id, JSON.stringify(templateFields.map(f => f.field_key))])
 
   const suggestedVersion = doc
     ? nextVersionStamp([
@@ -154,6 +212,29 @@ export function EditDocument() {
           className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded-lg transition-colors"
         >
           Back to Documents
+        </button>
+      </div>
+    )
+  }
+
+  // Opening the URL directly must not hand someone else's record to an editor
+  // who cannot write it; the database would refuse the save anyway.
+  const canEditDoc = canEditRecord({ role: user?.role, id: user?.id }, doc.owner_id)
+
+  if (!canEditDoc) {
+    return (
+      <div className="flex flex-col items-center justify-center py-20">
+        <AlertCircle className="w-16 h-16 text-slate-200 mb-4" />
+        <h2 className="text-xl font-bold text-slate-900 mb-2">You cannot edit this document</h2>
+        <p className="text-slate-500 mb-4 text-center max-w-md">
+          It belongs to another account. Support Agents edit only their own documents, while
+          Managers and Admins edit team documents.
+        </p>
+        <button
+          onClick={() => navigate(`/documents/${doc.id}`)}
+          className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded-lg transition-colors"
+        >
+          Back to Document
         </button>
       </div>
     )
@@ -216,6 +297,15 @@ export function EditDocument() {
       return
     }
 
+    if (templateFields.length > 0) {
+      const valueErrors = validateStructuredValues(templateFields, structured)
+      setStructuredErrors(valueErrors)
+      if (Object.keys(valueErrors).length > 0) {
+        setSaveError('The template has fields that still need an answer.')
+        return
+      }
+    }
+
     try {
       setSaving(true)
       setSaveError(null)
@@ -226,6 +316,12 @@ export function EditDocument() {
         tagsArray = tagsArray.filter(t => !t.startsWith('Category: '))
         tagsArray.unshift(`Category: ${form.category.trim()}`)
       }
+
+      // A snapshot remembers both the answers and the definition they were
+      // given under, so history stays readable after the template moves on.
+      const hasStructuredData = templateFields.length > 0 || unmatchedKeys.length > 0
+      const structuredPayload = hasStructuredData ? prepareStructuredPayload(templateFields, structured) : null
+      const templateSnapshot = templateFields.length > 0 ? snapshotFields(templateFields) : null
 
       // One save path for both modes; it returns the new version id when a
       // revision is staged, because the attachment binds to that row.
@@ -243,6 +339,9 @@ export function EditDocument() {
             tags: tagsArray,
             file_path: filePath,
             file_name: file && filePath ? attachmentFileName(file) : null,
+            template_id: systemTemplate?.id ?? doc.template_id ?? null,
+            template_fields: templateSnapshot,
+            structured_data: structuredPayload,
           })
           return version?.id ?? null
         }
@@ -254,6 +353,9 @@ export function EditDocument() {
           description: form.description,
           content,
           tags: tagsArray,
+          template_id: systemTemplate?.id ?? doc.template_id ?? null,
+          template_fields: templateSnapshot,
+          structured_data: structuredPayload,
         })
         return null
       }
@@ -414,7 +516,7 @@ export function EditDocument() {
             </button>
             <div>
               <h1 className="text-xl font-bold text-slate-900">Edit Document</h1>
-              <p className="text-sm text-slate-500 mt-0.5">{doc.code} · {doc.type}</p>
+              <p className="text-sm text-slate-500 mt-0.5">{doc.code} · {docTypeLabel(doc.type)}</p>
             </div>
           </div>
 
@@ -484,10 +586,9 @@ export function EditDocument() {
                       onChange={e => setForm({ ...form, type: e.target.value as DocType })}
                       className="w-full appearance-none px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white pr-8"
                     >
-                      <option>SOP</option>
-                      <option>Technical Document</option>
-                      <option>Operational Case</option>
-                      <option>Org Info</option>
+                      {DOC_TYPES.map(type => (
+                        <option key={type} value={type}>{DOC_TYPE_LABELS[type]}</option>
+                      ))}
                     </select>
                     <ChevronDown className="absolute right-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 pointer-events-none" />
                   </div>
@@ -534,6 +635,39 @@ export function EditDocument() {
                 />
                 <p className="text-xs text-slate-400 mt-1">Separate multiple tags with commas</p>
               </div>
+            </div>
+
+            {/* system template */}
+            <div className="bg-white rounded-xl border border-slate-200 p-6">
+              <div className="flex items-start gap-2.5">
+                <Layers className="w-4 h-4 text-slate-400 mt-0.5 flex-shrink-0" />
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">Knowledge template</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    This knowledge type keeps itself consistent by asking the same questions in the same order.
+                  </p>
+                </div>
+              </div>
+
+              <SystemTemplateSection
+                type={form.type}
+                template={systemTemplate}
+                fields={templateFields}
+                values={structured}
+                errors={structuredErrors}
+                onChange={(fieldKey, value) => {
+                  setStructured(prev => ({ ...prev, [fieldKey]: value }))
+                  setStructuredErrors(prev => {
+                    if (!prev[fieldKey]) return prev
+                    const next = { ...prev }
+                    delete next[fieldKey]
+                    return next
+                  })
+                }}
+                unmatchedKeys={unmatchedKeys}
+                onDiscardUnmatched={() => setStructured(dropUnmatched(structured, templateFields))}
+                unavailable={templatesUnavailable}
+              />
             </div>
 
             {/* file upload + category */}

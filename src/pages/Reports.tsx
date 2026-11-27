@@ -1,6 +1,19 @@
 import { useState, useEffect } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { getDocuments } from '../services/documents'
 import { getActivityLogs } from '../services/activityLogs'
+import { docTypeLabel } from '../lib/templates'
+import {
+  RANGE_CONFIG,
+  RANGE_LABELS,
+  TIME_RANGES,
+  buildTimeBuckets,
+  previousRangeStart,
+  rangeStart,
+  type TimeRange,
+} from '../lib/timeRange'
+import { buildCsv, downloadCsv, trendOf } from '../lib/reporting'
+import type { DocType } from '../types/database'
 import {
   FileText,
   TrendingUp,
@@ -9,14 +22,14 @@ import {
   AlertCircle,
   Calendar,
   Download,
-  Filter,
   BarChart3,
   PieChart,
   Loader2,
 } from 'lucide-react'
 
 export function Reports() {
-  const [dateRange, setDateRange] = useState<'30D' | '90D' | '1Y'>('30D')
+  const navigate = useNavigate()
+  const [dateRange, setDateRange] = useState<TimeRange>('30D')
   const [documents, setDocuments] = useState<any[]>([])
   const [activityLogs, setActivityLogs] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
@@ -27,7 +40,7 @@ export function Reports() {
       try {
         const [docs, logs] = await Promise.all([
           getDocuments(),
-          getActivityLogs(500),
+          getActivityLogs(1000, rangeStart(dateRange).toISOString()),
         ])
         setDocuments(docs)
         setActivityLogs(logs)
@@ -39,63 +52,82 @@ export function Reports() {
       }
     }
     loadData()
-  }, [])
+  }, [dateRange])
 
-  const getDateCutoff = (range: '30D' | '90D' | '1Y'): Date => {
-    const now = new Date()
-    if (range === '30D') now.setDate(now.getDate() - 30)
-    else if (range === '90D') now.setDate(now.getDate() - 90)
-    else now.setFullYear(now.getFullYear() - 1)
-    return now
-  }
+  const periodStart = rangeStart(dateRange)
+  const priorStart = previousRangeStart(dateRange)
+  const now = new Date()
 
-  const filteredDocuments = documents.filter(d => {
-    const cutoff = getDateCutoff(dateRange)
-    return new Date(d.created_at) >= cutoff
-  })
+  const inPeriod = (d: any) => new Date(d.created_at) >= periodStart && new Date(d.created_at) <= now
+  const inPriorPeriod = (d: any) => new Date(d.created_at) >= priorStart && new Date(d.created_at) < periodStart
+
+  const filteredDocuments = documents.filter(inPeriod)
+  const priorDocuments = documents.filter(inPriorPeriod)
+
+  const countBy = (docs: any[], status: string) => docs.filter(d => d.status === status).length
 
   const stats = {
     totalDocs: filteredDocuments.length,
-    approvedDocs: filteredDocuments.filter(d => d.status === 'Approved').length,
-    inReviewDocs: filteredDocuments.filter(d => d.status === 'In Review').length,
-    draftDocs: filteredDocuments.filter(d => d.status === 'Draft').length,
-    rejectedDocs: filteredDocuments.filter(d => d.status === 'Rejected').length,
+    approvedDocs: countBy(filteredDocuments, 'Approved'),
+    inReviewDocs: countBy(filteredDocuments, 'In Review'),
+    draftDocs: countBy(filteredDocuments, 'Draft'),
+    rejectedDocs: countBy(filteredDocuments, 'Rejected'),
   }
 
-  const docsByType = [
-    { type: 'SOP', count: filteredDocuments.filter(d => d.type === 'SOP').length, color: 'bg-blue-500' },
-    { type: 'Technical Document', count: filteredDocuments.filter(d => d.type === 'Technical Document').length, color: 'bg-teal-500' },
-    { type: 'Operational Case', count: filteredDocuments.filter(d => d.type === 'Operational Case').length, color: 'bg-orange-500' },
-    { type: 'Org Info', count: filteredDocuments.filter(d => d.type === 'Org Info').length, color: 'bg-slate-400' },
-  ]
+  const priorStats = {
+    totalDocs: priorDocuments.length,
+    approvedDocs: countBy(priorDocuments, 'Approved'),
+    inReviewDocs: countBy(priorDocuments, 'In Review'),
+  }
 
-  // Build weekly activity chart from live logs (last 8 weeks)
-  const recentActivity = (() => {
-    const weeks: { period: string; created: number; updated: number }[] = []
-    const now = new Date()
-    for (let i = 7; i >= 0; i--) {
-      const weekStart = new Date(now)
-      weekStart.setDate(now.getDate() - i * 7 - 6)
-      weekStart.setHours(0, 0, 0, 0)
-      const weekEnd = new Date(now)
-      weekEnd.setDate(now.getDate() - i * 7)
-      weekEnd.setHours(23, 59, 59, 999)
+  const share = (count: number) =>
+    stats.totalDocs > 0 ? ((count / stats.totalDocs) * 100).toFixed(1) : '0.0'
 
-      const logsInWeek = activityLogs.filter(l => {
-        const d = new Date(l.created_at)
-        return d >= weekStart && d <= weekEnd
-      })
+  const docsByType = (documents.length ? Array.from(new Set(documents.map(d => d.type))) : [])
+    .map((type: string) => ({
+      type,
+      count: filteredDocuments.filter(d => d.type === type).length,
+      color:
+        type === 'SOP' ? 'bg-blue-500' :
+        type === 'Technical Document' ? 'bg-teal-500' :
+        type === 'Operational Case' ? 'bg-orange-500' : 'bg-slate-400',
+    }))
+    .sort((a, b) => b.count - a.count)
 
-      weeks.push({
-        period: i === 0 ? 'This Week' : `Week ${8 - i}`,
-        created: logsInWeek.filter(l => l.action === 'create').length,
-        updated: logsInWeek.filter(l => l.action === 'edit').length,
-      })
+  // The chart uses the same period as the cards above it.
+  const activitySeries = buildTimeBuckets(dateRange).map(bucket => {
+    const inBucket = activityLogs.filter(l => {
+      const d = new Date(l.created_at)
+      return d >= bucket.start && d <= bucket.end
+    })
+    return {
+      label: bucket.label,
+      created: inBucket.filter(l => l.action === 'create').length,
+      updated: inBucket.filter(l => l.action === 'edit').length,
     }
-    return weeks
-  })()
+  })
 
-  const maxActivityValue = Math.max(...recentActivity.flatMap(d => [d.created, d.updated]), 1)
+  const maxActivityValue = Math.max(...activitySeries.flatMap(d => [d.created, d.updated]), 1)
+
+  const recentDocuments = [...filteredDocuments]
+    .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime())
+    .slice(0, 5)
+
+  const exportCsv = () => {
+    const headers = ['Code', 'Title', 'Type', 'Status', 'Version', 'Owner', 'Created', 'Updated']
+    const rows = filteredDocuments.map(d => [
+      d.code,
+      d.title,
+      docTypeLabel(d.type as DocType),
+      d.status,
+      d.version,
+      d.users?.name ?? '',
+      new Date(d.created_at).toLocaleString(),
+      new Date(d.updated_at).toLocaleString(),
+    ])
+    const csv = buildCsv(headers, rows)
+    downloadCsv(`opsmind-report-${dateRange}.csv`, csv)
+  }
 
   return (
     <div className="space-y-5">
@@ -119,20 +151,24 @@ export function Reports() {
         <div>
           <h1 className="text-xl font-bold text-slate-900">Reports & Analytics</h1>
           <p className="text-sm text-slate-500 mt-0.5">
-            Document statistics and activity metrics
+            {RANGE_LABELS[dateRange]} · {documents.length} documents your account can access
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <button className="flex items-center gap-1.5 px-3 py-1.5 text-sm border border-slate-200 bg-white hover:bg-slate-50 rounded-lg font-medium text-slate-700 transition-colors">
+          <button
+            onClick={exportCsv}
+            disabled={filteredDocuments.length === 0}
+            className="flex items-center gap-1.5 px-3 py-1.5 text-sm border border-slate-200 bg-white hover:bg-slate-50 rounded-lg font-medium text-slate-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          >
             <Download className="w-3.5 h-3.5" />
-            Export Report
+            Export {RANGE_LABELS[dateRange]} CSV
           </button>
         </div>
       </div>
 
       {/* date range selector */}
       <div className="flex items-center gap-1.5">
-        {(['30D', '90D', '1Y'] as const).map(range => (
+        {TIME_RANGES.map(range => (
           <button
             key={range}
             onClick={() => setDateRange(range)}
@@ -145,6 +181,7 @@ export function Reports() {
             {range}
           </button>
         ))}
+        <span className="text-xs text-slate-400 ml-2">Every figure below covers the selected period.</span>
       </div>
 
       {/* overview cards */}
@@ -154,10 +191,12 @@ export function Reports() {
             <div className="w-10 h-10 rounded-lg bg-blue-50 flex items-center justify-center">
               <FileText className="w-5 h-5 text-blue-600" />
             </div>
-            <span className="text-xs text-green-600 font-medium">+12%</span>
+            <span className={`text-xs font-medium ${trendOf(stats.totalDocs, priorStats.totalDocs).tone}`}>
+              {trendOf(stats.totalDocs, priorStats.totalDocs).text}
+            </span>
           </div>
           <p className="text-2xl font-bold text-slate-900">{stats.totalDocs}</p>
-          <p className="text-xs text-slate-500 mt-1">Total Documents</p>
+          <p className="text-xs text-slate-500 mt-1">Documents Created</p>
         </div>
 
         <div className="bg-white rounded-xl border border-slate-200 p-5">
@@ -165,7 +204,9 @@ export function Reports() {
             <div className="w-10 h-10 rounded-lg bg-green-50 flex items-center justify-center">
               <CheckCircle className="w-5 h-5 text-green-600" />
             </div>
-            <span className="text-xs text-green-600 font-medium">+8%</span>
+            <span className={`text-xs font-medium ${trendOf(stats.approvedDocs, priorStats.approvedDocs).tone}`}>
+              {trendOf(stats.approvedDocs, priorStats.approvedDocs).text}
+            </span>
           </div>
           <p className="text-2xl font-bold text-slate-900">{stats.approvedDocs}</p>
           <p className="text-xs text-slate-500 mt-1">Approved Documents</p>
@@ -176,7 +217,9 @@ export function Reports() {
             <div className="w-10 h-10 rounded-lg bg-amber-50 flex items-center justify-center">
               <Clock className="w-5 h-5 text-amber-600" />
             </div>
-            <span className="text-xs text-amber-600 font-medium">-3%</span>
+            <span className={`text-xs font-medium ${trendOf(stats.inReviewDocs, priorStats.inReviewDocs).tone}`}>
+              {trendOf(stats.inReviewDocs, priorStats.inReviewDocs).text}
+            </span>
           </div>
           <p className="text-2xl font-bold text-slate-900">{stats.inReviewDocs}</p>
           <p className="text-xs text-slate-500 mt-1">Pending Review</p>
@@ -187,9 +230,11 @@ export function Reports() {
             <div className="w-10 h-10 rounded-lg bg-slate-50 flex items-center justify-center">
               <TrendingUp className="w-5 h-5 text-slate-600" />
             </div>
-            <span className="text-xs text-green-600 font-medium">+15%</span>
+            <span className="text-xs font-medium text-slate-400">of {stats.totalDocs} created</span>
           </div>
-          <p className="text-2xl font-bold text-slate-900">{stats.totalDocs > 0 ? ((stats.approvedDocs / stats.totalDocs) * 100).toFixed(1) : 0}%</p>
+          <p className="text-2xl font-bold text-slate-900">
+            {stats.totalDocs > 0 ? ((stats.approvedDocs / stats.totalDocs) * 100).toFixed(1) : '0.0'}%
+          </p>
           <p className="text-xs text-slate-500 mt-1">Approval Rate</p>
         </div>
       </div>
@@ -201,32 +246,35 @@ export function Reports() {
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
               <PieChart className="w-4 h-4" />
-              Documents by Type
+              Documents Created by Type
             </h2>
-            <Filter className="w-4 h-4 text-slate-400" />
           </div>
-          
-          <div className="space-y-3">
-            {docsByType.map(item => (
-              <div key={item.type} className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0">
-                  <div className={`w-3 h-3 rounded-full ${item.color}`} />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-xs font-medium text-slate-900">{item.type}</span>
-                    <span className="text-xs text-slate-500">{item.count}</span>
+
+          {docsByType.length === 0 ? (
+            <p className="text-xs text-slate-400">No documents were created in this period.</p>
+          ) : (
+            <div className="space-y-3">
+              {docsByType.map(item => (
+                <div key={item.type} className="flex items-center gap-3">
+                  <div className="w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0">
+                    <div className={`w-3 h-3 rounded-full ${item.color}`} />
                   </div>
-                  <div className="w-full bg-slate-100 rounded-full h-1.5">
-                    <div
-                      className={`${item.color} h-1.5 rounded-full transition-all`}
-                      style={{ width: `${(item.count / stats.totalDocs) * 100}%` }}
-                    />
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center justify-between mb-1">
+                      <span className="text-xs font-medium text-slate-900">{docTypeLabel(item.type)}</span>
+                      <span className="text-xs text-slate-500">{item.count}</span>
+                    </div>
+                    <div className="w-full bg-slate-100 rounded-full h-1.5">
+                      <div
+                        className={`${item.color} h-1.5 rounded-full transition-all`}
+                        style={{ width: `${(item.count / stats.totalDocs) * 100}%` }}
+                      />
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* activity chart */}
@@ -236,30 +284,17 @@ export function Reports() {
               <BarChart3 className="w-4 h-4" />
               Document Activity
             </h2>
-            <div className="flex items-center gap-1">
-              {(['30D', '90D', '1Y'] as const).map(t => (
-                <button
-                  key={t}
-                  className={`text-[10px] font-medium px-2 py-0.5 rounded transition-colors ${
-                    t === '30D'
-                      ? 'bg-blue-50 text-blue-600'
-                      : 'text-slate-500 hover:bg-slate-50'
-                  }`}
-                >
-                  {t}
-                </button>
-              ))}
-            </div>
+            <span className="text-[10px] text-slate-400">{RANGE_CONFIG[dateRange].caption}</span>
           </div>
 
           <div className="flex items-end gap-2 h-32 px-1">
-            {recentActivity.map((d, i) => {
+            {activitySeries.map((d, i) => {
               const createdH = Math.round((d.created / maxActivityValue) * 100)
               const updatedH = Math.round((d.updated / maxActivityValue) * 100)
-              const isCurrent = i === recentActivity.length - 1
-              
+              const isCurrent = i === activitySeries.length - 1
+
               return (
-                <div key={d.period} className="flex-1 flex flex-col items-center gap-1">
+                <div key={`${d.label}-${i}`} className="flex-1 flex flex-col items-center gap-1">
                   <div className="flex items-end gap-0.5 w-full justify-center">
                     <div
                       className={`w-[42%] rounded-t-sm transition-all ${isCurrent ? 'bg-blue-600' : 'bg-blue-300'}`}
@@ -271,7 +306,7 @@ export function Reports() {
                     />
                   </div>
                   <span className={`text-[8px] text-center leading-tight ${isCurrent ? 'text-blue-600 font-semibold' : 'text-slate-400'}`}>
-                    {d.period.replace(' ', '\n')}
+                    {d.label}
                   </span>
                 </div>
               )
@@ -287,6 +322,9 @@ export function Reports() {
               <div className="w-3 h-2 rounded-sm bg-blue-200" />
               <span className="text-[10px] text-slate-500">Updated</span>
             </div>
+            <span className="ml-auto text-[10px] text-slate-400">
+              {activityLogs.length} logged actions in period
+            </span>
           </div>
         </div>
       </div>
@@ -295,9 +333,9 @@ export function Reports() {
       <div className="bg-white rounded-xl border border-slate-200 p-5">
         <h2 className="text-sm font-semibold text-slate-900 mb-4 flex items-center gap-2">
           <FileText className="w-4 h-4" />
-          Document Status Breakdown
+          Status Of Documents Created In {RANGE_LABELS[dateRange]}
         </h2>
-        
+
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="p-4 bg-green-50 rounded-lg border border-green-100">
             <div className="flex items-center gap-2 mb-2">
@@ -305,7 +343,7 @@ export function Reports() {
               <span className="text-xs font-semibold text-green-700">Approved</span>
             </div>
             <p className="text-2xl font-bold text-green-900">{stats.approvedDocs}</p>
-            <p className="text-xs text-green-600 mt-1">{stats.totalDocs > 0 ? ((stats.approvedDocs / stats.totalDocs) * 100).toFixed(1) : 0}% of total</p>
+            <p className="text-xs text-green-600 mt-1">{share(stats.approvedDocs)}% of total</p>
           </div>
 
           <div className="p-4 bg-amber-50 rounded-lg border border-amber-100">
@@ -314,7 +352,7 @@ export function Reports() {
               <span className="text-xs font-semibold text-amber-700">In Review</span>
             </div>
             <p className="text-2xl font-bold text-amber-900">{stats.inReviewDocs}</p>
-            <p className="text-xs text-amber-600 mt-1">{stats.totalDocs > 0 ? ((stats.inReviewDocs / stats.totalDocs) * 100).toFixed(1) : 0}% of total</p>
+            <p className="text-xs text-amber-600 mt-1">{share(stats.inReviewDocs)}% of total</p>
           </div>
 
           <div className="p-4 bg-slate-50 rounded-lg border border-slate-200">
@@ -323,7 +361,7 @@ export function Reports() {
               <span className="text-xs font-semibold text-slate-700">Draft</span>
             </div>
             <p className="text-2xl font-bold text-slate-900">{stats.draftDocs}</p>
-            <p className="text-xs text-slate-600 mt-1">{stats.totalDocs > 0 ? ((stats.draftDocs / stats.totalDocs) * 100).toFixed(1) : 0}% of total</p>
+            <p className="text-xs text-slate-600 mt-1">{share(stats.draftDocs)}% of total</p>
           </div>
 
           <div className="p-4 bg-red-50 rounded-lg border border-red-100">
@@ -332,7 +370,7 @@ export function Reports() {
               <span className="text-xs font-semibold text-red-700">Rejected</span>
             </div>
             <p className="text-2xl font-bold text-red-900">{stats.rejectedDocs}</p>
-            <p className="text-xs text-red-600 mt-1">{stats.totalDocs > 0 ? ((stats.rejectedDocs / stats.totalDocs) * 100).toFixed(1) : 0}% of total</p>
+            <p className="text-xs text-red-600 mt-1">{share(stats.rejectedDocs)}% of total</p>
           </div>
         </div>
       </div>
@@ -344,47 +382,58 @@ export function Reports() {
             <Calendar className="w-4 h-4" />
             Recently Updated Documents
           </h2>
-          <button className="text-xs text-blue-600 hover:underline font-medium">
+          <button
+            onClick={() => navigate('/documents')}
+            className="text-xs text-blue-600 hover:underline font-medium"
+          >
             View All
           </button>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full">
-            <thead>
-              <tr className="border-b border-slate-100">
-                <th className="text-left py-2 px-3 text-[11px] font-semibold text-slate-400 uppercase tracking-wide">Document</th>
-                <th className="text-left py-2 px-3 text-[11px] font-semibold text-slate-400 uppercase tracking-wide">Type</th>
-                <th className="text-left py-2 px-3 text-[11px] font-semibold text-slate-400 uppercase tracking-wide">Status</th>
-                <th className="text-left py-2 px-3 text-[11px] font-semibold text-slate-400 uppercase tracking-wide">Updated</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredDocuments.slice(0, 5).map(doc => (
-                <tr key={doc.id} className="border-b border-slate-50 hover:bg-slate-50">
-                  <td className="py-2.5 px-3">
-                    <p className="text-xs font-medium text-slate-900">{doc.title}</p>
-                    <p className="text-[10px] text-slate-400">{doc.code}</p>
-                  </td>
-                  <td className="py-2.5 px-3">
-                    <span className="text-[10px] text-slate-600">{doc.type}</span>
-                  </td>
-                  <td className="py-2.5 px-3">
-                    <span className={`text-[10px] font-semibold px-2 py-0.5 rounded ${
-                      doc.status === 'Approved' ? 'bg-green-100 text-green-700' :
-                      doc.status === 'In Review' ? 'bg-amber-100 text-amber-700' :
-                      doc.status === 'Draft' ? 'bg-slate-100 text-slate-600' :
-                      'bg-red-100 text-red-600'
-                    }`}>
-                      {doc.status}
-                    </span>
-                  </td>
-                  <td className="py-2.5 px-3 text-xs text-slate-500">{new Date(doc.updated_at).toLocaleDateString()}</td>
+        {recentDocuments.length === 0 ? (
+          <p className="text-xs text-slate-400">No documents were created in this period.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full">
+              <thead>
+                <tr className="border-b border-slate-100">
+                  <th className="text-left py-2 px-3 text-[11px] font-semibold text-slate-400 uppercase tracking-wide">Document</th>
+                  <th className="text-left py-2 px-3 text-[11px] font-semibold text-slate-400 uppercase tracking-wide">Type</th>
+                  <th className="text-left py-2 px-3 text-[11px] font-semibold text-slate-400 uppercase tracking-wide">Status</th>
+                  <th className="text-left py-2 px-3 text-[11px] font-semibold text-slate-400 uppercase tracking-wide">Updated</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {recentDocuments.map(doc => (
+                  <tr
+                    key={doc.id}
+                    onClick={() => navigate(`/documents/${doc.id}`)}
+                    className="border-b border-slate-50 hover:bg-slate-50 cursor-pointer"
+                  >
+                    <td className="py-2.5 px-3">
+                      <p className="text-xs font-medium text-slate-900">{doc.title}</p>
+                      <p className="text-[10px] text-slate-400">{doc.code}</p>
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <span className="text-[10px] text-slate-600">{docTypeLabel(doc.type)}</span>
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <span className={`text-[10px] font-semibold px-2 py-0.5 rounded ${
+                        doc.status === 'Approved' ? 'bg-green-100 text-green-700' :
+                        doc.status === 'In Review' ? 'bg-amber-100 text-amber-700' :
+                        doc.status === 'Draft' ? 'bg-slate-100 text-slate-600' :
+                        'bg-red-100 text-red-600'
+                      }`}>
+                        {doc.status}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-3 text-xs text-slate-500">{new Date(doc.updated_at).toLocaleDateString()}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
         </>
       )}

@@ -1,14 +1,18 @@
 import { useState, useEffect } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { getDeviceById, countLinkedDocuments, archiveDevice, deleteDevice, isDevicesSchemaMissing } from '../services/devices'
+import { getDeviceById, countLinkedDocuments, archiveDevice, unarchiveDevice, deleteDevice, isDevicesSchemaMissing } from '../services/devices'
 import { logActivity } from '../services/activityLogs'
 import { useAuth } from '../contexts/AuthContext'
 import { PERMISSIONS } from '../lib/permissions'
-import { CATEGORY_STYLES, DEVICES_UNAVAILABLE_MESSAGE, DEVICE_STATUS_STYLES } from '../lib/devices'
-import type { DeviceStatus, DeviceWithDocuments, DocStatus, DocType, DocumentWithOwner } from '../types/database'
+import { CATEGORY_STYLES, DEVICES_UNAVAILABLE_MESSAGE, DEVICE_STATUS_STYLES, getDeviceDialogContent, parseSpecs } from '../lib/devices'
+import type { DeviceDialogKind } from '../lib/devices'
+import { ConfirmDialog } from '../components/ConfirmDialog'
+import { docTypePluralLabel } from '../lib/templates'
+import type { DeviceWithDocuments, DocStatus, DocType, DocumentWithOwner } from '../types/database'
 import {
   ArrowLeft,
   Archive,
+  ArchiveRestore,
   Trash2,
   Pencil,
   FileText,
@@ -34,6 +38,9 @@ export function DeviceDetail() {
   const [unavailable, setUnavailable] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [dialogKind, setDialogKind] = useState<DeviceDialogKind | null>(null)
+  const [dialogError, setDialogError] = useState<string | null>(null)
+  const [linkedCount, setLinkedCount] = useState<number | null>(null)
 
   const canManage = can(PERMISSIONS.MANAGE_DEVICES)
   const canDelete = can(PERMISSIONS.DELETE_DEVICES)
@@ -97,61 +104,60 @@ export function DeviceDetail() {
     rows: (device.documents as DocumentWithOwner[]).filter(doc => doc.type === type),
   })).filter(group => group.rows.length > 0)
 
-  const handleArchive = async () => {
-    if (!window.confirm(`Archive "${device.name}"? It stays linked to its documents.`)) return
+  const specs = parseSpecs(device.specifications)
+
+  // The delete warning needs the real link count, so it is read when the dialog opens.
+  const openDialog = async (kind: DeviceDialogKind) => {
+    setDialogKind(kind)
+    setDialogError(null)
+    setLinkedCount(null)
+    if (kind !== 'delete') return
+    try {
+      setLinkedCount(await countLinkedDocuments(device.id))
+    } catch (err) {
+      console.error('Failed to count linked documents:', err)
+      setDialogError('The linked documents could not be checked, so the device was not deleted: ' + (err as Error).message)
+    }
+  }
+
+  const runDialog = async () => {
+    if (!dialogKind) return
+    const archiving = dialogKind === 'archive'
     try {
       setBusy(true)
-      await archiveDevice(device.id)
-      await logActivity({
-        user_id: user?.id,
-        action: 'edit',
-        target_type: 'device',
-        target_id: device.id,
-        target_title: device.name,
-        details: `Archived device: ${device.name}`,
-      })
-      setDevice({ ...device, status: 'Archived' as DeviceStatus })
+      if (dialogKind === 'delete') {
+        await deleteDevice(device.id)
+        await logActivity({
+          user_id: user?.id,
+          action: 'delete',
+          target_type: 'device',
+          target_id: device.id,
+          target_title: device.name,
+          details: `Deleted device: ${device.name} (${linkedCount || 0} document link(s) removed)`,
+        })
+        navigate('/devices')
+      } else {
+        const updated = archiving ? await archiveDevice(device.id) : await unarchiveDevice(device.id)
+        await logActivity({
+          user_id: user?.id,
+          action: 'edit',
+          target_type: 'device',
+          target_id: device.id,
+          target_title: device.name,
+          details: `${archiving ? 'Archived' : 'Reactivated'} device: ${device.name}`,
+        })
+        setDevice({ ...device, status: updated.status })
+      }
+      setDialogKind(null)
     } catch (err) {
-      console.error('Failed to archive device:', err)
-      alert('Failed to archive device: ' + (err as Error).message)
+      console.error('Device action failed:', err)
+      setDialogError((err as Error).message)
     } finally {
       setBusy(false)
     }
   }
 
-  const handleDelete = async () => {
-    let linked: number
-    try {
-      linked = await countLinkedDocuments(device.id)
-    } catch (err) {
-      console.error('Failed to count linked documents:', err)
-      alert('The linked documents could not be checked, so the device was not deleted: ' + (err as Error).message)
-      return
-    }
-
-    const unlinkNote = linked === 0
-      ? 'No documents are linked to it.'
-      : `This will unlink it from ${linked} document${linked === 1 ? '' : 's'}. The documents themselves are not deleted.`
-    if (!window.confirm(`Delete "${device.name}"?\n\n${unlinkNote}\n\nThis cannot be undone.`)) return
-
-    try {
-      setBusy(true)
-      await deleteDevice(device.id)
-      await logActivity({
-        user_id: user?.id,
-        action: 'delete',
-        target_type: 'device',
-        target_id: device.id,
-        target_title: device.name,
-        details: `Deleted device: ${device.name} (${linked} document link(s) removed)`,
-      })
-      navigate('/devices')
-    } catch (err) {
-      console.error('Failed to delete device:', err)
-      alert('Failed to delete device: ' + (err as Error).message)
-      setBusy(false)
-    }
-  }
+  const closeDialog = () => setDialogKind(null)
 
   return (
     <div className="space-y-5">
@@ -192,21 +198,25 @@ export function DeviceDetail() {
                   <Pencil className="w-3.5 h-3.5" />
                   Edit
                 </button>
-                {device.status === 'Active' && (
-                  <button
-                    onClick={handleArchive}
-                    disabled={busy}
-                    className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-200 hover:bg-amber-50 text-amber-600 text-[12px] font-medium rounded-lg transition-colors disabled:opacity-40"
-                  >
-                    <Archive className="w-3.5 h-3.5" />
-                    Archive
-                  </button>
-                )}
+                <button
+                  onClick={() => openDialog(device.status === 'Active' ? 'archive' : 'unarchive')}
+                  disabled={busy}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-200 text-[12px] font-medium rounded-lg transition-colors disabled:opacity-40 ${
+                    device.status === 'Active'
+                      ? 'hover:bg-amber-50 text-amber-600'
+                      : 'hover:bg-green-50 text-green-600'
+                  }`}
+                >
+                  {device.status === 'Active'
+                    ? <Archive className="w-3.5 h-3.5" />
+                    : <ArchiveRestore className="w-3.5 h-3.5" />}
+                  {device.status === 'Active' ? 'Archive' : 'Unarchive'}
+                </button>
               </>
             )}
             {canDelete && (
               <button
-                onClick={handleDelete}
+                onClick={() => openDialog('delete')}
                 disabled={busy}
                 className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-200 hover:bg-red-50 text-red-600 text-[12px] font-medium rounded-lg transition-colors disabled:opacity-40"
               >
@@ -259,12 +269,17 @@ export function DeviceDetail() {
 
           <div className="bg-white rounded-xl border border-slate-200 p-5">
             <h2 className="text-sm font-semibold text-slate-900 mb-3">Specifications</h2>
-            {device.specifications ? (
-              <pre className="whitespace-pre-wrap text-sm text-slate-700 leading-relaxed font-sans">
-                {device.specifications}
-              </pre>
-            ) : (
+            {specs.length === 0 ? (
               <p className="text-[13px] text-slate-400">No specifications yet.</p>
+            ) : (
+              <dl className="divide-y divide-slate-100">
+                {specs.map(row => (
+                  <div key={`${row.label}-${row.value}`} className="grid grid-cols-[minmax(0,140px)_minmax(0,1fr)] gap-3 py-2">
+                    <dt className="text-[12px] font-semibold text-slate-500">{row.label}</dt>
+                    <dd className="text-[13px] text-slate-700 whitespace-pre-wrap break-words">{row.value}</dd>
+                  </div>
+                ))}
+              </dl>
             )}
           </div>
         </div>
@@ -286,7 +301,7 @@ export function DeviceDetail() {
                 {grouped.map(group => (
                   <div key={group.type}>
                     <p className="text-[11px] font-semibold text-slate-400 uppercase tracking-wide mb-2">
-                      {group.type}s
+                      {docTypePluralLabel(group.type)}
                     </p>
                     <div className="space-y-1.5">
                       {group.rows.map(doc => (
@@ -310,23 +325,18 @@ export function DeviceDetail() {
               </div>
             )}
           </div>
-
-          <div className="bg-slate-50 border border-slate-200 rounded-xl p-5">
-            <h2 className="text-sm font-semibold text-slate-800 mb-3">Quick Actions</h2>
-            <button
-              onClick={() => navigate('/documents')}
-              className="w-full flex items-center gap-2 px-3 py-2 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-[12px] font-medium rounded-lg transition-colors"
-            >
-              <FileText className="w-3.5 h-3.5" />
-              Browse all documents
-            </button>
-            <p className="text-[11px] text-slate-500 mt-3 leading-relaxed">
-              Links are shared metadata: adding or removing one does not create a new document version
-              and does not need approval.
-            </p>
-          </div>
         </div>
       </div>
+
+      {dialogKind && (
+        <ConfirmDialog
+          {...getDeviceDialogContent(dialogKind, device, linkedCount)}
+          busy={busy}
+          error={dialogError}
+          onConfirm={runDialog}
+          onClose={closeDialog}
+        />
+      )}
     </div>
   )
 }

@@ -14,7 +14,9 @@ import {
   selectDocumentAttachments,
 } from '../services/attachments'
 import { CATEGORY_STYLES, DEVICES_UNAVAILABLE_MESSAGE } from '../lib/devices'
-import { PERMISSIONS } from '../lib/permissions'
+import { docTypeLabel } from '../lib/templates'
+import { StructuredFieldsView } from '../components/StructuredFields'
+import { PERMISSIONS, canEditRecord } from '../lib/permissions'
 import type { Device, DocStatus, DocumentAttachment } from '../types/database'
 import { useAuth } from '../contexts/AuthContext'
 import {
@@ -251,6 +253,11 @@ export function DocumentDetail() {
     && (can(PERMISSIONS.EDIT_SUPERVISED_DOCUMENTS)
         || (doc.owner_id === user?.id && doc.status !== 'Approved'))
 
+  const canEditDoc = canEditRecord({ role: user?.role, id: user?.id }, doc.owner_id)
+  const canSubmitDoc =
+    can(PERMISSIONS.SUBMIT_FOR_APPROVAL) &&
+    (user?.role === 'Admin' || user?.role === 'Manager' || doc.owner_id === user?.id)
+
   // A fresh tab keeps the document open; noopener keeps the new tab from
   // reaching back into this window.
   const handleAttachmentDownload = async (path: string) => {
@@ -283,19 +290,21 @@ export function DocumentDetail() {
                 {doc.status}
               </span>
             </div>
-            <p className="text-sm text-slate-500">{doc.code} · {doc.type} · Version {doc.version}</p>
+            <p className="text-sm text-slate-500">{doc.code} · {docTypeLabel(doc.type)} · Version {doc.version}</p>
           </div>
         </div>
 
         <div className="flex items-center gap-2">
-          <button
-            onClick={() => navigate(`/documents/${doc.id}/edit`)}
-            className="flex items-center gap-1.5 px-3 py-2 text-sm border border-slate-200 bg-white hover:bg-slate-50 rounded-lg font-medium text-slate-700 transition-colors"
-          >
-            <Pencil className="w-3.5 h-3.5" />
-            Edit
-          </button>
-          {(doc.status === 'Draft' || doc.status === 'Rejected') && (
+          {canEditDoc && (
+            <button
+              onClick={() => navigate(`/documents/${doc.id}/edit`)}
+              className="flex items-center gap-1.5 px-3 py-2 text-sm border border-slate-200 bg-white hover:bg-slate-50 rounded-lg font-medium text-slate-700 transition-colors"
+            >
+              <Pencil className="w-3.5 h-3.5" />
+              Edit
+            </button>
+          )}
+          {(doc.status === 'Draft' || doc.status === 'Rejected') && canSubmitDoc && (
             <button
               onClick={handleSubmitForApproval}
               disabled={submitting}
@@ -553,6 +562,9 @@ export function DocumentDetail() {
             </div>
           )}
 
+          {/* structured answers collected under the applied template */}
+          <StructuredFieldsView definition={doc.template_fields} values={doc.structured_data} />
+
           {/* content */}
           <div className="bg-white rounded-xl border border-slate-200 p-5">
             <h2 className="text-sm font-semibold text-slate-900 mb-4">Document Content</h2>
@@ -598,15 +610,17 @@ export function DocumentDetail() {
           <div className="bg-white rounded-xl border border-slate-200 p-5">
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-sm font-semibold text-slate-900">Version History</h2>
-              <button
-                onClick={() => navigate(`/documents/${doc.id}/edit?newVersion=1`)}
-                disabled={!!pendingRevision}
-                title={pendingRevision ? `Revision ${pendingRevision.version} is awaiting approval` : undefined}
-                className="flex items-center gap-1.5 px-2 py-1 text-xs bg-blue-600 hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-lg transition-colors"
-              >
-                <Plus className="w-3 h-3" />
-                New Version
-              </button>
+              {canEditDoc && (
+                <button
+                  onClick={() => navigate(`/documents/${doc.id}/edit?newVersion=1`)}
+                  disabled={!!pendingRevision}
+                  title={pendingRevision ? `Revision ${pendingRevision.version} is awaiting approval` : undefined}
+                  className="flex items-center gap-1.5 px-2 py-1 text-xs bg-blue-600 hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-lg transition-colors"
+                >
+                  <Plus className="w-3 h-3" />
+                  New Version
+                </button>
+              )}
             </div>
             {pendingRevision && (
               <div className="mb-3 bg-amber-50 border border-amber-200 rounded-lg p-3">
@@ -645,7 +659,7 @@ export function DocumentDetail() {
                         >
                           Open version
                         </button>
-                        {canRestore && !isCurrentVersion && (
+                        {canRestore && canEditDoc && !isCurrentVersion && (
                           <button
                             onClick={() => {
                               setRestoreError(null)
@@ -700,7 +714,7 @@ export function DocumentDetail() {
                     </div>
                     <div className="flex-1 min-w-0">
                       <p className="text-xs font-semibold text-slate-900 mb-0.5">{a.step}</p>
-                      <p className="text-xs text-slate-600">Approval step</p>
+                      <p className="text-xs text-slate-600">{a.status}</p>
                       {a.date && <p className="text-xs text-slate-400">{new Date(a.date).toLocaleDateString()}</p>}
                       {a.notes && (
                         <p className="text-xs text-slate-500 mt-1 italic">"{a.notes}"</p>
@@ -719,13 +733,15 @@ export function DocumentDetail() {
           <div className="bg-slate-50 rounded-xl border border-slate-200 p-4">
             <h3 className="text-xs font-semibold text-slate-700 mb-3 uppercase">Quick Actions</h3>
             <div className="space-y-2">
-              <button
-                onClick={() => navigate('/activity-logs')}
-                className="w-full flex items-center gap-2 px-3 py-2 text-sm text-slate-700 hover:bg-white rounded-lg transition-colors"
-              >
-                <Activity className="w-3.5 h-3.5" />
-                View Activity Log
-              </button>
+              {can(PERMISSIONS.VIEW_AUDIT_LOGS) && (
+                <button
+                  onClick={() => navigate('/activity-logs')}
+                  className="w-full flex items-center gap-2 px-3 py-2 text-sm text-slate-700 hover:bg-white rounded-lg transition-colors"
+                >
+                  <Activity className="w-3.5 h-3.5" />
+                  View Activity Log
+                </button>
+              )}
               <button
                 onClick={() => {
                   if (!doc) return
@@ -745,14 +761,16 @@ export function DocumentDetail() {
                 <Download className="w-3.5 h-3.5" />
                 Export as Text
               </button>
-              <button
-                onClick={() => navigate(`/documents/${doc.id}/edit?newVersion=1`)}
-                disabled={!!pendingRevision}
-                className="w-full flex items-center gap-2 px-3 py-2 text-sm text-slate-700 hover:bg-white disabled:opacity-40 disabled:cursor-not-allowed rounded-lg transition-colors"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Create Revised Version
-              </button>
+              {canEditDoc && (
+                <button
+                  onClick={() => navigate(`/documents/${doc.id}/edit?newVersion=1`)}
+                  disabled={!!pendingRevision}
+                  className="w-full flex items-center gap-2 px-3 py-2 text-sm text-slate-700 hover:bg-white disabled:opacity-40 disabled:cursor-not-allowed rounded-lg transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Create Revised Version
+                </button>
+              )}
             </div>
           </div>
         </div>

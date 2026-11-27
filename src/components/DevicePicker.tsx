@@ -45,6 +45,9 @@ export function DevicePicker({ selectedIds, onChange, disabled }: DevicePickerPr
 
   const selected = devices.filter(device => selectedIds.includes(device.id))
 
+  // An archived device keeps the links it already has; only new ones are off.
+  const isLocked = (device: Device) => device.status === 'Archived' && !selectedIds.includes(device.id)
+
   const toggle = (deviceId: string) => {
     onChange(
       selectedIds.includes(deviceId)
@@ -104,34 +107,47 @@ export function DevicePicker({ selectedIds, onChange, disabled }: DevicePickerPr
             <p className="text-[12px] text-slate-400 text-center py-6">No devices match this search.</p>
           ) : (
             <div className="max-h-56 overflow-y-auto space-y-1">
-              {visible.map(device => (
-                <label
-                  key={device.id}
-                  className="flex items-center gap-3 px-2 py-1.5 rounded-lg hover:bg-white cursor-pointer transition-colors"
-                >
-                  <input
-                    type="checkbox"
-                    checked={selectedIds.includes(device.id)}
-                    onChange={() => toggle(device.id)}
-                    className="w-3.5 h-3.5 accent-blue-600"
-                  />
-                  <span className="flex-1 min-w-0">
-                    <span className="block text-[12px] font-medium text-slate-700 truncate">{device.name}</span>
-                    <span className="block text-[11px] text-slate-400 truncate">
-                      {device.manufacturer} · {device.model_number}
+              {visible.map(device => {
+                const locked = isLocked(device)
+                return (
+                  <label
+                    key={device.id}
+                    title={locked ? 'Archived devices can\'t be linked to a new document.' : undefined}
+                    className={`flex items-center gap-3 px-2 py-1.5 rounded-lg transition-colors ${
+                      locked ? 'opacity-60 cursor-not-allowed' : 'hover:bg-white cursor-pointer'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={selectedIds.includes(device.id)}
+                      disabled={disabled || locked}
+                      onChange={() => toggle(device.id)}
+                      className="w-3.5 h-3.5 accent-blue-600"
+                    />
+                    <span className="flex-1 min-w-0">
+                      <span className="block text-[12px] font-medium text-slate-700 truncate">{device.name}</span>
+                      <span className="block text-[11px] text-slate-400 truncate">
+                        {device.manufacturer} · {device.model_number}
+                      </span>
                     </span>
-                  </span>
-                  <span className={`text-[9px] font-semibold px-1.5 py-0.5 rounded ${CATEGORY_STYLES[device.category]}`}>
-                    {device.category}
-                  </span>
-                  {device.status === 'Archived' && (
-                    <span className={`text-[9px] font-semibold px-1.5 py-0.5 rounded ${DEVICE_STATUS_STYLES.Archived}`}>
-                      Archived
+                    <span className={`text-[9px] font-semibold px-1.5 py-0.5 rounded ${CATEGORY_STYLES[device.category]}`}>
+                      {device.category}
                     </span>
-                  )}
-                </label>
-              ))}
+                    {device.status === 'Archived' && (
+                      <span className={`text-[9px] font-semibold px-1.5 py-0.5 rounded ${DEVICE_STATUS_STYLES.Archived}`}>
+                        Archived
+                      </span>
+                    )}
+                  </label>
+                )
+              })}
             </div>
+          )}
+
+          {visible.some(isLocked) && (
+            <p className="text-[11px] text-slate-400 mt-2">
+              Archived devices keep their existing links but cannot be added to a new document.
+            </p>
           )}
 
           <div className="flex items-center justify-between mt-3 pt-2 border-t border-slate-200">

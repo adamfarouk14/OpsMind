@@ -2,7 +2,7 @@ import { supabase } from '../lib/supabase'
 import { isVersionNewer } from '../lib/versions'
 import { PERMISSIONS, canReviewRecord, type Permission } from '../lib/permissions'
 import { requirePermission, type Actor } from '../lib/session'
-import type { DocType } from '../types/database'
+import type { DocType, StructuredValues, TemplateFieldSnapshot } from '../types/database'
 
 // A revision is a document_versions row holding a proposed snapshot of the
 // document. While status is 'In Review' the live documents row is untouched,
@@ -22,6 +22,9 @@ export interface RevisionCandidate {
   status: string | null
   file_path: string | null
   file_name: string | null
+  template_id?: string | null
+  template_fields?: TemplateFieldSnapshot[] | null
+  structured_data?: StructuredValues | null
   author_id: string | null
   users?: { name: string } | null
   document?: {
@@ -50,6 +53,9 @@ const REVISION_SELECT = `
   status,
   file_path,
   file_name,
+  template_id,
+  template_fields,
+  structured_data,
   author_id,
   users:author_id ( name ),
   document:documents ( id, title, code, type, version, status, description, owner_id )
@@ -139,6 +145,11 @@ export async function approveRevision(
       type: (rev.type ?? document.type) as DocType,
       tags: rev.tags ?? [],
       version: rev.version,
+      // The published document row always mirrors the revision being approved,
+      // including the answers given under that revision's template.
+      template_id: rev.template_id ?? null,
+      template_fields: rev.template_fields ?? null,
+      structured_data: rev.structured_data ?? null,
     })
     .eq('id', document.id)
 

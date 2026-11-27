@@ -1,16 +1,22 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { getDeviceById, updateDevice, isDevicesSchemaMissing } from '../services/devices'
+import { getDeviceById, getManufacturerNames, updateDevice, isDevicesSchemaMissing } from '../services/devices'
 import { logActivity } from '../services/activityLogs'
 import { useAuth } from '../contexts/AuthContext'
+import { ManufacturerField } from '../components/ManufacturerField'
+import { SpecificationsEditor } from '../components/SpecificationsEditor'
 import {
   DEVICES_UNAVAILABLE_MESSAGE,
   DEVICE_CATEGORIES,
-  DEVICE_MANUFACTURERS,
   DEVICE_STATUSES,
   getManufacturerOptions,
+  hasUnnamedSpec,
+  isManufacturerTaken,
+  parseSpecs,
+  serializeSpecs,
 } from '../lib/devices'
 import type { DeviceCategory, DeviceStatus } from '../types/database'
+import type { SpecRow } from '../lib/devices'
 import { ArrowLeft, Save, X, ChevronDown, Loader2 } from 'lucide-react'
 
 export function EditDevice() {
@@ -24,8 +30,10 @@ export function EditDevice() {
     category: 'Other' as DeviceCategory,
     status: 'Active' as DeviceStatus,
     description: '',
-    specifications: '',
   })
+  const [specs, setSpecs] = useState<SpecRow[]>([])
+  const [newManufacturer, setNewManufacturer] = useState(false)
+  const [knownManufacturers, setKnownManufacturers] = useState<string[]>([])
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -42,8 +50,8 @@ export function EditDevice() {
           category: device.category,
           status: device.status,
           description: device.description || '',
-          specifications: device.specifications || '',
         })
+        setSpecs(parseSpecs(device.specifications))
       } catch (err) {
         console.error('Failed to load device:', err)
         setError(
@@ -58,14 +66,34 @@ export function EditDevice() {
     load()
   }, [id])
 
+  useEffect(() => {
+    async function load() {
+      try {
+        setKnownManufacturers(await getManufacturerNames())
+      } catch (err) {
+        console.error('Failed to load manufacturer names:', err)
+      }
+    }
+    load()
+  }, [])
+
   const isFormValid = form.name.trim() && form.manufacturer.trim() && form.model_number.trim()
 
-  const manufacturerOptions = getManufacturerOptions(form.manufacturer)
+  const manufacturerOptions = getManufacturerOptions(knownManufacturers)
+  const duplicateManufacturer = newManufacturer && isManufacturerTaken(form.manufacturer, manufacturerOptions)
 
   const handleSave = async () => {
     if (!id) return
     if (!isFormValid) {
       setError('Device name, manufacturer and model number are required.')
+      return
+    }
+    if (duplicateManufacturer) {
+      setError('The manufacturer already exists. Pick it from the list.')
+      return
+    }
+    if (hasUnnamedSpec(specs)) {
+      setError('Every specification needs a name.')
       return
     }
 
@@ -79,7 +107,7 @@ export function EditDevice() {
         category: form.category,
         status: form.status,
         description: form.description.trim() || null,
-        specifications: form.specifications.trim() || null,
+        specifications: serializeSpecs(specs),
       })
       await logActivity({
         user_id: user?.id,
@@ -163,25 +191,13 @@ export function EditDevice() {
             </div>
 
             <div className="grid grid-cols-2 gap-3 mb-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">Manufacturer *</label>
-                <div className="relative">
-                  <select
-                    value={form.manufacturer}
-                    onChange={e => setForm({ ...form, manufacturer: e.target.value })}
-                    className="w-full appearance-none px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white pr-8"
-                  >
-                    <option value="">Select a manufacturer</option>
-                    {manufacturerOptions.map(manufacturer => (
-                      <option key={manufacturer} value={manufacturer}>{manufacturer}</option>
-                    ))}
-                  </select>
-                  <ChevronDown className="absolute right-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 pointer-events-none" />
-                </div>
-                {!DEVICE_MANUFACTURERS.includes(form.manufacturer) && form.manufacturer && (
-                  <p className="text-xs text-slate-400 mt-1">Saved value is not in the standard list yet</p>
-                )}
-              </div>
+              <ManufacturerField
+                value={form.manufacturer}
+                options={manufacturerOptions}
+                adding={newManufacturer}
+                onAddingChange={setNewManufacturer}
+                onChange={manufacturer => setForm({ ...form, manufacturer })}
+              />
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">Model Number *</label>
                 <input
@@ -239,13 +255,11 @@ export function EditDevice() {
           </div>
 
           <div className="bg-white rounded-xl border border-slate-200 p-6">
-            <h2 className="text-sm font-semibold text-slate-900 mb-4">Specifications</h2>
-            <textarea
-              rows={8}
-              value={form.specifications}
-              onChange={e => setForm({ ...form, specifications: e.target.value })}
-              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono"
-            />
+            <h2 className="text-sm font-semibold text-slate-900 mb-1">Specifications</h2>
+            <p className="text-[12px] text-slate-500 mb-4">
+              Optional. Add only what you know, and use Add spec for anything missing from the suggestions.
+            </p>
+            <SpecificationsEditor rows={specs} onChange={setSpecs} />
           </div>
         </div>
 

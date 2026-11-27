@@ -1,8 +1,18 @@
-import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import type { DocType } from '../types/database'
+import { useEffect, useState } from 'react'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import type { DocType, StructuredValues, TemplateWithFields } from '../types/database'
 import { createDocument, createDocumentVersion, updateDocument } from '../services/documents'
 import { syncDocumentDevices } from '../services/devices'
+import {
+  dropUnmatched,
+  emptyStructuredValues,
+  getSystemTemplateForType,
+  isTemplatesSchemaMissing,
+  orphanedFieldKeys,
+  prepareStructuredPayload,
+  snapshotFields,
+  validateStructuredValues,
+} from '../services/templates'
 import {
   buildAttachmentPath,
   storeAttachmentForRevision,
@@ -11,22 +21,28 @@ import {
 import { logActivity } from '../services/activityLogs'
 import { useAuth } from '../contexts/AuthContext'
 import { DevicePicker } from '../components/DevicePicker'
+import { SystemTemplateSection } from '../components/StructuredFields'
+import { activeFields, coreFieldsAsFields } from '../lib/systemTemplates'
+import { DOC_TYPE_LABELS, DOC_TYPES, docTypeLabel } from '../lib/templates'
 import { PERMISSIONS } from '../lib/permissions'
-import { ArrowLeft, Save, X, AlertCircle, ChevronDown, FileText, Loader2, Upload } from 'lucide-react'
+import { ArrowLeft, Save, X, AlertCircle, ChevronDown, FileText, Layers, Loader2, Upload } from 'lucide-react'
 
 export function CreateDocument() {
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
   const { user, can } = useAuth()
 
-  const [form, setForm] = useState({
+  const presetType = searchParams.get('type') as DocType | null
+
+  const [form, setForm] = useState(() => ({
     title: '',
     code: '',
-    type: 'SOP' as DocType,
+    type: presetType && DOC_TYPES.includes(presetType) ? presetType : 'SOP' as DocType,
     description: '',
     content: '',
     tags: '',
     category: '',
-  })
+  }))
 
   const [file, setFile] = useState<File | null>(null)
   const [fileError, setFileError] = useState<string | null>(null)
@@ -37,6 +53,46 @@ export function CreateDocument() {
   const [showDiscardModal, setShowDiscardModal] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  const [systemTemplate, setSystemTemplate] = useState<TemplateWithFields | null>(null)
+  const [structured, setStructured] = useState<StructuredValues>({})
+  const [structuredErrors, setStructuredErrors] = useState<Record<string, string>>({})
+  const [templatesUnavailable, setTemplatesUnavailable] = useState(false)
+
+  // A knowledge type has exactly one system template, so the form loads it from
+  // the type instead of asking the author to pick. Until the seed migration runs
+  // the questions come from the code definition, and the record saves them without
+  // a template reference rather than losing them.
+  const templateFields = systemTemplate
+    ? activeFields(systemTemplate.fields)
+    : coreFieldsAsFields(form.type)
+  const unmatchedKeys = orphanedFieldKeys(templateFields, structured)
+
+  useEffect(() => {
+    let cancelled = false
+    async function loadTemplate() {
+      try {
+        const template = await getSystemTemplateForType(form.type)
+        if (cancelled) return
+        setSystemTemplate(template)
+        setTemplatesUnavailable(false)
+      } catch (err) {
+        if (cancelled) return
+        if (isTemplatesSchemaMissing(err)) setTemplatesUnavailable(true)
+        else console.error('Failed to load the system template:', err)
+        setSystemTemplate(null)
+      }
+    }
+    loadTemplate()
+    return () => { cancelled = true }
+  }, [form.type])
+
+  useEffect(() => {
+    setStructured(prev => ({ ...emptyStructuredValues(templateFields), ...prev }))
+    setStructuredErrors({})
+    // Depending on the key list rather than the object keeps answers across a
+    // reload that returns the same definition.
+  }, [systemTemplate?.id, JSON.stringify(templateFields.map(f => f.field_key))])
 
   // Returns false when the links were refused, so the caller can stop short
   // of navigating and keep the chosen devices on screen.
@@ -83,12 +139,24 @@ export function CreateDocument() {
       }
     }
 
+    if (templateFields.length > 0) {
+      const valueErrors = validateStructuredValues(templateFields, structured)
+      setStructuredErrors(valueErrors)
+      if (Object.keys(valueErrors).length > 0) {
+        setError('The template has fields that still need an answer.')
+        return
+      }
+    }
+
     try {
       setLoading(true)
       setError(null)
       setAttachmentWarning(null)
 
       const finalCode = form.code.trim() || generateCode(form.type)
+      const hasStructuredData = templateFields.length > 0 || unmatchedKeys.length > 0
+      const templateSnapshot = templateFields.length > 0 ? snapshotFields(templateFields) : null
+      const structuredPayload = hasStructuredData ? prepareStructuredPayload(templateFields, structured) : null
 
       // Build tags — include category as a tag for Operational Cases
       const tagsArray = form.tags.split(',').map(t => t.trim()).filter(t => t !== '')
@@ -108,6 +176,9 @@ export function CreateDocument() {
         tags: tagsArray,
         status: 'Draft',
         owner_id: user.id,
+        template_id: systemTemplate?.id ?? null,
+        template_fields: templateSnapshot,
+        structured_data: structuredPayload,
       })
 
       // Remember the draft so a failed link can be retried without creating a duplicate.
@@ -126,6 +197,11 @@ export function CreateDocument() {
           tags: tagsArray,
           file_path: filePath,
           file_name: fileName,
+          // The snapshot carries the definition the answers were given under,
+          // so the history stays readable even after the template changes.
+          template_id: systemTemplate?.id ?? null,
+          template_fields: templateSnapshot,
+          structured_data: structuredPayload,
         })
         return version?.id ?? null
       }
@@ -166,7 +242,7 @@ export function CreateDocument() {
         target_id: doc.id,
         target_title: form.title,
         target_code: form.code,
-        details: `Created new ${form.type}: ${form.title}`,
+        details: `Created new ${docTypeLabel(form.type)}: ${form.title}${systemTemplate ? ` using template "${systemTemplate.name}"` : ''}`,
       })
 
       // Keep the draft on screen so only the links are retried.
@@ -342,13 +418,18 @@ export function CreateDocument() {
                   <div className="relative">
                     <select
                       value={form.type}
-                      onChange={e => setForm({ ...form, type: e.target.value as DocType })}
+                      onChange={e => {
+                        // A fresh document of another type should not inherit
+                        // answers collected under the previous type's template.
+                        setStructured({})
+                        setStructuredErrors({})
+                        setForm({ ...form, type: e.target.value as DocType })
+                      }}
                       className="w-full appearance-none px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white pr-8"
                     >
-                      <option>SOP</option>
-                      <option>Technical Document</option>
-                      <option>Operational Case</option>
-                      <option>Org Info</option>
+                      {DOC_TYPES.map(type => (
+                        <option key={type} value={type}>{DOC_TYPE_LABELS[type]}</option>
+                      ))}
                     </select>
                     <ChevronDown className="absolute right-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 pointer-events-none" />
                   </div>
@@ -396,6 +477,39 @@ export function CreateDocument() {
                 />
                 <p className="text-xs text-slate-400 mt-1">Separate multiple tags with commas</p>
               </div>
+            </div>
+
+            {/* system template */}
+            <div className="bg-white rounded-xl border border-slate-200 p-6">
+              <div className="flex items-start gap-2.5">
+                <Layers className="w-4 h-4 text-slate-400 mt-0.5 flex-shrink-0" />
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">Knowledge template</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    This knowledge type keeps itself consistent by asking the same questions in the same order.
+                  </p>
+                </div>
+              </div>
+
+              <SystemTemplateSection
+                type={form.type}
+                template={systemTemplate}
+                fields={templateFields}
+                values={structured}
+                errors={structuredErrors}
+                onChange={(fieldKey, value) => {
+                  setStructured(prev => ({ ...prev, [fieldKey]: value }))
+                  setStructuredErrors(prev => {
+                    if (!prev[fieldKey]) return prev
+                    const next = { ...prev }
+                    delete next[fieldKey]
+                    return next
+                  })
+                }}
+                unmatchedKeys={unmatchedKeys}
+                onDiscardUnmatched={() => setStructured(dropUnmatched(structured, templateFields))}
+                unavailable={templatesUnavailable}
+              />
             </div>
 
             {/* file upload + category for Operational Case */}
@@ -517,7 +631,7 @@ export function CreateDocument() {
                   </p>
                 </div>
                 <div>
-                  <p className="text-xs font-semibold text-slate-900 mb-0.5">Org Info</p>
+                  <p className="text-xs font-semibold text-slate-900 mb-0.5">{DOC_TYPE_LABELS['Org Info']}</p>
                   <p className="text-xs text-slate-500 leading-relaxed">
                     Team procedures and policies
                   </p>
@@ -561,13 +675,21 @@ export function CreateDocument() {
               </div>
             </div>
 
-            {/* template suggestion */}
+            {/* template catalogue link */}
             <div className="bg-white rounded-xl border border-slate-200 p-5">
-              <h2 className="text-sm font-semibold text-slate-900 mb-3">Need a Template?</h2>
-              <p className="text-xs text-slate-500 mb-3">Start with an existing document as a template</p>
-              <button className="w-full px-3 py-2 text-sm text-blue-600 border border-blue-200 hover:bg-blue-50 rounded-lg font-medium transition-colors">
+              <h2 className="text-sm font-semibold text-slate-900 mb-3">Template Catalogue</h2>
+              <p className="text-xs text-slate-500 mb-3">
+                {systemTemplate
+                  ? `This document follows "${systemTemplate.name}".`
+                  : 'Each knowledge type answers one system template; an Admin can extend it with custom fields.'}
+              </p>
+              <Link
+                to="/templates"
+                className="flex items-center justify-center gap-1.5 w-full px-3 py-2 text-sm text-blue-600 border border-blue-200 hover:bg-blue-50 rounded-lg font-medium transition-colors"
+              >
+                <Layers className="w-3.5 h-3.5" />
                 Browse Templates
-              </button>
+              </Link>
             </div>
           </div>
         </div>

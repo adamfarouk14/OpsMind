@@ -60,6 +60,20 @@ export async function getDevices(): Promise<Device[]> {
   return (data || []) as Device[]
 }
 
+// One narrow read, used only to offer the names already in use as choices.
+export async function getManufacturerNames(): Promise<string[]> {
+  const { data, error } = await supabase
+    .from('devices')
+    .select('manufacturer')
+
+  if (isDevicesSchemaMissing(error)) return []
+  if (error) throw error
+
+  const names = new Set<string>()
+  for (const row of data || []) names.add(row.manufacturer)
+  return [...names]
+}
+
 export async function getDeviceById(id: string): Promise<DeviceWithDocuments> {
   const { data: device, error } = await supabase
     .from('devices')
@@ -187,6 +201,10 @@ export async function archiveDevice(id: string): Promise<Device> {
   return updateDevice(id, { status: 'Archived' })
 }
 
+export async function unarchiveDevice(id: string): Promise<Device> {
+  return updateDevice(id, { status: 'Active' })
+}
+
 export async function deleteDevice(id: string): Promise<void> {
   await requirePermission(PERMISSIONS.DELETE_DEVICES, 'Only an Admin can delete a device.')
 
@@ -245,6 +263,20 @@ export async function getDocumentDeviceMap(): Promise<Record<string, Device[]>> 
   return map
 }
 
+export const ARCHIVED_LINK_ERROR = 'An archived device cannot be linked to a new document. Make it Active first.'
+
+// A page opened before the archive still holds the old list, so the write re-checks.
+async function assertNotArchived(deviceIds: string[]): Promise<void> {
+  const { data, error } = await supabase
+    .from('devices')
+    .select('id')
+    .in('id', deviceIds)
+    .eq('status', 'Archived')
+
+  if (error) throw error
+  if ((data || []).length > 0) throw new Error(ARCHIVED_LINK_ERROR)
+}
+
 // Sends only the difference, so existing links keep their own history.
 export async function syncDocumentDevices(documentId: string, deviceIds: string[]): Promise<Device[]> {
   await requirePermission(PERMISSIONS.LINK_DEVICES, 'Your role cannot link devices to documents.')
@@ -273,6 +305,8 @@ export async function syncDocumentDevices(documentId: string, deviceIds: string[
   }
 
   if (added.length > 0) {
+    await assertNotArchived(added)
+
     const { error } = await supabase
       .from('document_devices')
       .insert(added.map(device_id => ({ document_id: documentId, device_id })))

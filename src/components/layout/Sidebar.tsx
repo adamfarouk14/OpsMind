@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import type { LucideIcon } from 'lucide-react'
-import logo from '../../assets/opsmind_mainlogo.png'
-import { supabase } from '../../lib/supabase'
+import logo from '../../assets/opsmind_logo_icon.png'
 import { useAuth } from '../../contexts/AuthContext'
-import { PERMISSIONS, type Permission } from '../../lib/permissions'
+import { getDocuments } from '../../services/documents'
+import { getPendingRevisions } from '../../services/revisions'
+import { PERMISSIONS, pendingReviewCount, type Permission } from '../../lib/permissions'
 import {
   Activity,
   BarChart3,
@@ -12,12 +13,14 @@ import {
   CheckCircle,
   FileText,
   HardDrive,
+  Layers,
   LayoutDashboard,
   PanelLeftClose,
   PanelLeftOpen,
   Search,
   Settings,
   User,
+  Wrench,
   X
 } from 'lucide-react'
 
@@ -43,6 +46,7 @@ const COLLAPSED_KEY = 'opsmind.sidebar.collapsed'
 
 export function Sidebar({ isOpen, onClose }: SidebarProps) {
   const location = useLocation()
+  const { user, can } = useAuth()
   const [counts, setCounts] = useState<SidebarCounts>({ documents: 0, approvals: 0 })
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem(COLLAPSED_KEY) === '1')
 
@@ -50,25 +54,27 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
     localStorage.setItem(COLLAPSED_KEY, collapsed ? '1' : '0')
   }, [collapsed])
 
+  // Same source and same rules as the dashboard cards, so the two never disagree.
   useEffect(() => {
+    let cancelled = false
     async function loadCounts() {
       try {
-        const [docsRes, approvalsRes] = await Promise.all([
-          supabase.from('documents').select('id', { count: 'exact', head: true }),
-          supabase.from('documents').select('id', { count: 'exact', head: true }).eq('status', 'In Review'),
+        const [docs, revisions] = await Promise.all([
+          getDocuments(),
+          getPendingRevisions().catch(() => []),
         ])
+        if (cancelled) return
         setCounts({
-          documents: docsRes.count || 0,
-          approvals: approvalsRes.count || 0,
+          documents: docs.length,
+          approvals: pendingReviewCount({ role: user?.role, id: user?.id }, docs, revisions),
         })
       } catch {
         // silently fail — badges just show 0
       }
     }
     loadCounts()
-  }, [])
-
-  const { can } = useAuth()
+    return () => { cancelled = true }
+  }, [user?.role, user?.id])
 
   const navigationGroups: NavItem[][] = [
     [
@@ -78,6 +84,8 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
     [
       { name: 'Documents', href: '/documents', icon: FileText, badge: counts.documents > 0 ? counts.documents.toString() : null },
       { name: 'Devices', href: '/devices', icon: HardDrive, badge: null, permission: PERMISSIONS.VIEW_DEVICES },
+      { name: 'Templates', href: '/templates', icon: Layers, badge: null, permission: PERMISSIONS.VIEW_TEMPLATES },
+      { name: 'Troubleshooting', href: '/troubleshooting', icon: Wrench, badge: null, permission: PERMISSIONS.VIEW_TROUBLESHOOTING_FLOWS },
       { name: 'AI Knowledge', href: '/ai-knowledge', icon: Brain, badge: 'AI', permission: PERMISSIONS.USE_AI_ASSISTANT },
       { name: 'Approvals', href: '/approvals', icon: CheckCircle, badge: counts.approvals > 0 ? counts.approvals.toString() : null, permission: PERMISSIONS.REVIEW_DOCUMENTS },
     ],

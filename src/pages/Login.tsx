@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Lock, User, AlertCircle, Loader2 } from 'lucide-react'
+import logoLockup from '../assets/opsmind_logo_lockup.png'
 import { useAuth } from '../contexts/AuthContext'
 
 export function Login() {
@@ -44,12 +45,7 @@ export function Login() {
       <div className="w-full max-w-md">
         {/* logo */}
         <div className="text-center mb-8">
-          <div className="inline-flex items-center gap-2 mb-2">
-            <div className="w-10 h-10 rounded-lg bg-blue-600 flex items-center justify-center">
-              <span className="text-white font-bold text-lg">OM</span>
-            </div>
-            <span className="text-2xl font-bold text-slate-900">OpsMind</span>
-          </div>
+          <img src={logoLockup} alt="OpsMind" className="h-12 mx-auto mb-3 object-contain" />
           <p className="text-sm text-slate-500">Technical Support Knowledge Base</p>
         </div>
 
@@ -101,15 +97,7 @@ export function Login() {
               </div>
             </div>
 
-            <div className="flex items-center justify-between">
-              <label className="flex items-center gap-2 text-sm text-slate-600">
-                <input type="checkbox" className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
-                Remember me
-              </label>
-              <button type="button" className="text-sm text-blue-600 hover:underline">
-                Forgot password?
-              </button>
-            </div>
+            <p className="text-sm text-slate-500">Contact an administrator if you cannot sign in.</p>
 
             <button
               type="submit"

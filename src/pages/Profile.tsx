@@ -12,7 +12,6 @@ import {
   ArrowLeft,
   Edit2,
   Loader2,
-  Lock,
 } from 'lucide-react'
 
 export function Profile() {
@@ -304,22 +303,11 @@ export function Profile() {
           {/* security section */}
           <div className="bg-white rounded-xl border border-slate-200 p-6 mt-4">
             <h3 className="text-sm font-semibold text-slate-900 mb-4">Security</h3>
-            <div className="space-y-3">
-              <button className="w-full flex items-center justify-between px-4 py-3 border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors">
-                <div className="flex items-center gap-3">
-                  <Lock className="w-4 h-4 text-slate-400" />
-                  <span className="text-sm text-slate-700">Change Password</span>
-                </div>
-                <ArrowLeft className="w-4 h-4 text-slate-400 rotate-180" />
-              </button>
-              <button className="w-full flex items-center justify-between px-4 py-3 border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors">
-                <div className="flex items-center gap-3">
-                  <Shield className="w-4 h-4 text-slate-400" />
-                  <span className="text-sm text-slate-700">Two-Factor Authentication</span>
-                </div>
-                <span className="text-xs text-slate-400">Disabled</span>
-              </button>
-            </div>
+            <p className="text-sm text-slate-500">
+              Passwords are set by an administrator and there is no self-service password change,
+              reset or two-factor authentication in this system. Ask an administrator if you need
+              your password changed.
+            </p>
           </div>
         </div>
       </div>

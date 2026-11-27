@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../contexts/AuthContext'
+import { PERMISSIONS } from '../lib/permissions'
 import { Bell, CheckCircle, XCircle, Clock, FileText, User, ChevronRight } from 'lucide-react'
 
 interface Notification {
@@ -22,7 +23,7 @@ interface NotificationsProps {
 
 export function Notifications({ isOpen, onClose, onUnreadCountChange }: NotificationsProps) {
   const navigate = useNavigate()
-  const { user } = useAuth()
+  const { user, can } = useAuth()
   const [notifications, setNotifications] = useState<Notification[]>([])
   const [loading, setLoading] = useState(true)
 
@@ -188,14 +189,16 @@ export function Notifications({ isOpen, onClose, onUnreadCountChange }: Notifica
           )}
         </div>
 
-        <div className="px-4 py-3 border-t border-slate-100">
-          <button
-            onClick={() => { navigate('/activity-logs'); onClose() }}
-            className="w-full text-center text-xs text-blue-600 hover:underline font-medium"
-          >
-            View activity log
-          </button>
-        </div>
+        {can(PERMISSIONS.VIEW_AUDIT_LOGS) && (
+          <div className="px-4 py-3 border-t border-slate-100">
+            <button
+              onClick={() => { navigate('/activity-logs'); onClose() }}
+              className="w-full text-center text-xs text-blue-600 hover:underline font-medium"
+            >
+              View activity log
+            </button>
+          </div>
+        )}
       </div>
     </>
   )

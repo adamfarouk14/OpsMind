@@ -1,10 +1,20 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { createDevice, isDevicesSchemaMissing } from '../services/devices'
+import { createDevice, getManufacturerNames, isDevicesSchemaMissing } from '../services/devices'
 import { logActivity } from '../services/activityLogs'
 import { useAuth } from '../contexts/AuthContext'
-import { DEVICES_UNAVAILABLE_MESSAGE, DEVICE_CATEGORIES, DEVICE_MANUFACTURERS } from '../lib/devices'
+import { ManufacturerField } from '../components/ManufacturerField'
+import { SpecificationsEditor } from '../components/SpecificationsEditor'
+import {
+  DEVICES_UNAVAILABLE_MESSAGE,
+  DEVICE_CATEGORIES,
+  getManufacturerOptions,
+  hasUnnamedSpec,
+  isManufacturerTaken,
+  serializeSpecs,
+} from '../lib/devices'
 import type { DeviceCategory } from '../types/database'
+import type { SpecRow } from '../lib/devices'
 import { ArrowLeft, Save, X, ChevronDown } from 'lucide-react'
 
 export function CreateDevice() {
@@ -16,16 +26,40 @@ export function CreateDevice() {
     model_number: '',
     category: 'Other' as DeviceCategory,
     description: '',
-    specifications: '',
   })
+  const [specs, setSpecs] = useState<SpecRow[]>([])
+  const [newManufacturer, setNewManufacturer] = useState(false)
+  const [knownManufacturers, setKnownManufacturers] = useState<string[]>([])
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    async function load() {
+      try {
+        setKnownManufacturers(await getManufacturerNames())
+      } catch (err) {
+        console.error('Failed to load manufacturer names:', err)
+      }
+    }
+    load()
+  }, [])
+
+  const manufacturerOptions = getManufacturerOptions(knownManufacturers)
+  const duplicateManufacturer = newManufacturer && isManufacturerTaken(form.manufacturer, manufacturerOptions)
 
   const isFormValid = form.name.trim() && form.manufacturer.trim() && form.model_number.trim()
 
   const handleCreate = async () => {
     if (!isFormValid) {
       setError('Device name, manufacturer and model number are required.')
+      return
+    }
+    if (duplicateManufacturer) {
+      setError('The manufacturer already exists. Pick it from the list.')
+      return
+    }
+    if (hasUnnamedSpec(specs)) {
+      setError('Every specification needs a name.')
       return
     }
 
@@ -38,7 +72,7 @@ export function CreateDevice() {
         model_number: form.model_number,
         category: form.category,
         description: form.description.trim() || null,
-        specifications: form.specifications.trim() || null,
+        specifications: serializeSpecs(specs),
       })
       await logActivity({
         user_id: user?.id,
@@ -114,22 +148,13 @@ export function CreateDevice() {
             </div>
 
             <div className="grid grid-cols-2 gap-3 mb-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">Manufacturer *</label>
-                <div className="relative">
-                  <select
-                    value={form.manufacturer}
-                    onChange={e => setForm({ ...form, manufacturer: e.target.value })}
-                    className="w-full appearance-none px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white pr-8"
-                  >
-                    <option value="">Select a manufacturer</option>
-                    {DEVICE_MANUFACTURERS.map(manufacturer => (
-                      <option key={manufacturer} value={manufacturer}>{manufacturer}</option>
-                    ))}
-                  </select>
-                  <ChevronDown className="absolute right-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 pointer-events-none" />
-                </div>
-              </div>
+              <ManufacturerField
+                value={form.manufacturer}
+                options={manufacturerOptions}
+                adding={newManufacturer}
+                onAddingChange={setNewManufacturer}
+                onChange={manufacturer => setForm({ ...form, manufacturer })}
+              />
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">Model Number *</label>
                 <input
@@ -172,14 +197,11 @@ export function CreateDevice() {
           </div>
 
           <div className="bg-white rounded-xl border border-slate-200 p-6">
-            <h2 className="text-sm font-semibold text-slate-900 mb-4">Specifications</h2>
-            <textarea
-              rows={8}
-              value={form.specifications}
-              onChange={e => setForm({ ...form, specifications: e.target.value })}
-              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono"
-              placeholder={'Processor: ...\nMemory: ...\nPorts: ...\nOperating system: ...'}
-            />
+            <h2 className="text-sm font-semibold text-slate-900 mb-1">Specifications</h2>
+            <p className="text-[12px] text-slate-500 mb-4">
+              Optional. Add only what you know, and use Add spec for anything missing from the suggestions.
+            </p>
+            <SpecificationsEditor rows={specs} onChange={setSpecs} />
           </div>
         </div>
 
@@ -187,6 +209,7 @@ export function CreateDevice() {
           <div className="bg-slate-50 border border-slate-200 rounded-xl p-5">
             <h2 className="text-sm font-semibold text-slate-800 mb-3">Before you save</h2>
             <ul className="space-y-2 text-[12px] text-slate-600 leading-relaxed list-disc list-inside">
+              <li>Can't find the manufacturer? Choose Other (type a new name).</li>
               <li>Documents are linked to this device from the document pages.</li>
               <li>Links are shared metadata, not a new document version.</li>
               <li>Only Admin and Manager can create or edit devices.</li>

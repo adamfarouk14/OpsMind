@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef } from 'react'
-import { searchDocuments } from '../services/documents'
 import { supabase } from '../lib/supabase'
+import { getDocuments } from '../services/documents'
+import { pickAiContextDocs, pickAiSources, type AiContextDoc } from '../lib/ai'
+import type { DocumentWithOwner } from '../types/database'
 import {
   Sparkles,
   Send,
@@ -10,53 +12,6 @@ import {
   BookOpen,
   Search,
 } from 'lucide-react'
-
-// Search with multiple strategies to maximize recall
-async function smartSearch(query: string) {
-  console.log('[smartSearch] Searching for:', query)
-  const results: any[] = []
-  const seen = new Set<string>()
-
-  const addUnique = (docs: any[]) => {
-    console.log('[smartSearch] Adding docs:', docs.length)
-    for (const doc of docs) {
-      if (!seen.has(doc.id)) {
-        seen.add(doc.id)
-        results.push(doc)
-      }
-    }
-  }
-
-  // Strategy 1: full phrase search
-  try {
-    const r = await searchDocuments(query)
-    console.log('[smartSearch] Full phrase results:', r.length)
-    addUnique(r)
-  } catch (err) {
-    console.error('[smartSearch] Full phrase search failed:', err)
-  }
-
-  // Strategy 2: search each meaningful word separately
-  const words = query
-    .split(/\s+/)
-    .map(w => w.trim())
-    .filter(w => w.length > 2)
-
-  console.log('[smartSearch] Searching words:', words)
-
-  for (const word of words) {
-    try {
-      const r = await searchDocuments(word)
-      console.log(`[smartSearch] Word "${word}" results:`, r.length)
-      addUnique(r)
-    } catch (err) {
-      console.error(`[smartSearch] Word "${word}" search failed:`, err)
-    }
-  }
-
-  console.log('[smartSearch] Total unique results:', results.length)
-  return results.slice(0, 5)
-}
 
 interface Message {
   id: number
@@ -71,82 +26,56 @@ interface Message {
   }>
 }
 
-async function askGroq(question: string, contextDocs: any[]): Promise<string> {
-  console.log('[askGroq] Calling Edge Function with:', { question, docsCount: contextDocs.length })
-  
-  // Check if user is authenticated before invoking
+interface AiSource {
+  title: string
+  code: string
+  type: string
+}
+
+interface AiReply {
+  answer: string
+  sources: AiSource[]
+}
+
+// The published function retrieves nothing on its own: it answers from the
+// documents handed to it, and every one of them is already visible to this user.
+async function askGroq(
+  question: string,
+  history: Array<{ role: 'user' | 'assistant'; content: string }>,
+  contextDocs: AiContextDoc[],
+  citedDocs: AiContextDoc[],
+): Promise<AiReply> {
   const { data: { session }, error: sessionError } = await supabase.auth.getSession()
-  
+
   if (sessionError) {
     console.error('[askGroq] Session error:', sessionError.message)
     throw new Error('Authentication error. Please try logging in again.')
   }
-  
   if (!session) {
-    console.error('[askGroq] No active session')
     throw new Error('You must be logged in to use the AI Assistant.')
   }
-  
-  console.log('[askGroq] Session valid, invoking function')
-  
-  // Supabase SDK automatically includes auth headers - don't override them
+
   const { data, error } = await supabase.functions.invoke('ask-groq', {
-    body: { question, contextDocs }
+    body: { question, history: history.slice(-8), contextDocs }
   })
 
   if (error) {
     console.error('[askGroq] Edge Function error:', error)
-    
-    // Extract actual HTTP response details from FunctionsHttpError
-    if (error.context && error.context instanceof Response) {
-      const status = error.context.status
-      const statusText = error.context.statusText
-      console.error('[askGroq] HTTP Response:', { status, statusText })
-      
-      // Safely read response body
-      try {
-        const responseClone = error.context.clone()
-        const bodyText = await responseClone.text()
-        console.error('[askGroq] Response body (text):', bodyText)
-        
-        // Try to parse as JSON
-        try {
-          const bodyJson = JSON.parse(bodyText)
-          console.error('[askGroq] Response body (parsed):', bodyJson)
-          if (bodyJson.error) {
-            console.error('[askGroq] Error field:', bodyJson.error)
-          }
-        } catch {
-          // Not JSON, already logged as text
-        }
-      } catch (readError) {
-        console.error('[askGroq] Failed to read response body:', readError)
-      }
-    } else {
-      console.error('[askGroq] No valid response context available')
-    }
-    
-    console.error('[askGroq] Error context:', { 
-      name: error.name,
-      message: error.message,
-      hasSession: !!session
-    })
-    
-    // Provide specific error message based on error type
-    if (error.message?.includes('FunctionsHttpError')) {
-      throw new Error('AI service returned an error. Please try again or contact support.')
-    }
     throw new Error(error.message || 'AI service request failed')
   }
-
-  console.log('[askGroq] Response received:', { hasData: !!data, hasAnswer: !!data?.answer })
 
   if (!data || typeof data.answer !== 'string') {
     console.error('[askGroq] Invalid response format:', data)
     throw new Error('Invalid response from AI service')
   }
 
-  return data.answer
+  const returned: AiSource[] = Array.isArray(data.sources) ? data.sources : []
+  return {
+    answer: data.answer,
+    sources: returned.length > 0
+      ? returned
+      : citedDocs.map(doc => ({ title: doc.title, code: doc.code, type: doc.type })),
+  }
 }
 
 export function AIKnowledge() {
@@ -155,12 +84,21 @@ export function AIKnowledge() {
     {
       id: 1,
       type: 'ai',
-      content: "Hello! I'm your AI knowledge assistant powered by Groq. Ask me anything about SOPs, technical documents, or operational cases stored in OpsMind.",
+      content: "Hello! I'm the OpsMind assistant, powered by Groq. Ask me about the system itself, which documents you can see, or anything stored in your SOPs, technical documents, operational cases and organizational information.",
       timestamp: 'Just now',
     },
   ])
   const [isProcessing, setIsProcessing] = useState(false)
   const messagesEndRef = useRef<HTMLDivElement>(null)
+  const [docs, setDocs] = useState<DocumentWithOwner[]>([])
+
+  // Read through the same list query the app uses everywhere, so the assistant
+  // never sees a document the account could not open itself.
+  useEffect(() => {
+    getDocuments()
+      .then(setDocs)
+      .catch(err => console.error('Error loading documents for AI context:', err))
+  }, [])
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -182,32 +120,35 @@ export function AIKnowledge() {
     setIsProcessing(true)
 
     try {
-      // Search the knowledge base for relevant docs
-      const relevantDocs = await smartSearch(currentQuery)
+      const history = messages.slice(1).map(message => ({
+        role: message.type === 'user' ? 'user' as const : 'assistant' as const,
+        content: message.content,
+      }))
 
-      // Always call groq — pass docs as context if found, otherwise let it answer generally
-      const aiContent = await askGroq(currentQuery, relevantDocs)
+      const reply = await askGroq(
+        currentQuery,
+        history,
+        pickAiContextDocs(docs, currentQuery),
+        pickAiSources(docs, currentQuery),
+      )
 
       const aiMessage: Message = {
         id: Date.now() + 1,
         type: 'ai',
-        content: aiContent,
+        content: reply.answer,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        sources: relevantDocs.length > 0 ? relevantDocs.map(doc => ({
-          id: doc.id,
-          title: doc.title,
-          code: doc.code,
-          type: doc.type,
-        })) : undefined,
+        sources: reply.sources.length > 0
+          ? reply.sources.map(source => ({ id: source.code, ...source }))
+          : undefined,
       }
 
       setMessages(prev => [...prev, aiMessage])
     } catch (err) {
       console.error('[AIKnowledge] Request failed:', err)
-      
+
       // Extract useful error message without exposing sensitive data
       let errorMessage = 'Something went wrong while processing your request. Please try again.'
-      
+
       const error = err as any
       if (error?.message) {
         // Show specific errors that help users understand the problem
@@ -222,7 +163,6 @@ export function AIKnowledge() {
           errorMessage = `Error: ${error.message}`
         }
       }
-      
       const errMessage: Message = {
         id: Date.now() + 1,
         type: 'ai',
@@ -236,6 +176,8 @@ export function AIKnowledge() {
   }
 
   const suggestedQuestions = [
+    'What is OpsMind and what can you help me with?',
+    'Which documents can I see right now?',
     "How do I troubleshoot a POS device that won't power on?",
     'What are the steps for receipt printer setup?',
     'How do I configure a barcode scanner?',
@@ -248,16 +190,12 @@ export function AIKnowledge() {
       <div className="flex items-start justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-            <Sparkles className="w-5 h-5 text-purple-500" />
+            <Sparkles className="w-5 h-5 text-slate-700" />
             AI Knowledge Assistant
           </h1>
           <p className="text-sm text-slate-500 mt-0.5">
             Ask questions and get AI-assisted answers from the knowledge base
           </p>
-        </div>
-        <div className="flex items-center gap-1.5 px-3 py-1.5 bg-purple-50 border border-purple-200 rounded-lg">
-          <Sparkles className="w-4 h-4 text-purple-600" />
-          <span className="text-xs font-semibold text-purple-700">Groq AI</span>
         </div>
       </div>
 
@@ -267,7 +205,7 @@ export function AIKnowledge() {
         <div>
           <p className="text-sm font-semibold text-blue-900 mb-1">How it works</p>
           <p className="text-xs text-blue-700 leading-relaxed">
-            I search through stored documents (SOPs, technical guides, operational cases) and use Groq AI to generate contextual answers based on the retrieved content. I only use information already in OpsMind.
+            The assistant searches the documents your own account is allowed to read and answers from them with Groq. It can also explain how OpsMind works and list the knowledge visible to you. Anything your role cannot access stays invisible here too.
           </p>
         </div>
       </div>
@@ -333,7 +271,7 @@ export function AIKnowledge() {
                 value={query}
                 onChange={e => setQuery(e.target.value)}
                 onKeyDown={e => e.key === 'Enter' && !e.shiftKey && handleSend()}
-                placeholder="Ask about SOPs, technical documents, or operational cases..."
+                placeholder="Ask about the system, a document, or how to fix something..."
                 className="w-full pl-10 pr-4 py-3 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white placeholder:text-slate-400 transition-all"
               />
             </div>

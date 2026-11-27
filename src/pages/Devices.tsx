@@ -1,10 +1,18 @@
 import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { getDevices, getDeviceLinkCounts, archiveDevice, deleteDevice, isDevicesSchemaMissing } from '../services/devices'
+import { getDevices, getDeviceLinkCounts, archiveDevice, unarchiveDevice, deleteDevice, isDevicesSchemaMissing } from '../services/devices'
 import { logActivity } from '../services/activityLogs'
 import { useAuth } from '../contexts/AuthContext'
 import { PERMISSIONS } from '../lib/permissions'
-import { CATEGORY_STYLES, DEVICES_UNAVAILABLE_MESSAGE, DEVICE_CATEGORIES, DEVICE_STATUS_STYLES } from '../lib/devices'
+import {
+  CATEGORY_STYLES,
+  DEVICES_UNAVAILABLE_MESSAGE,
+  DEVICE_CATEGORIES,
+  DEVICE_STATUS_STYLES,
+  getDeviceDialogContent,
+} from '../lib/devices'
+import type { DeviceDialogKind } from '../lib/devices'
+import { ConfirmDialog } from '../components/ConfirmDialog'
 import type { Device, DeviceCategory, DeviceStatus } from '../types/database'
 import {
   Plus,
@@ -17,6 +25,7 @@ import {
   Loader2,
   Pencil,
   Archive,
+  ArchiveRestore,
   Trash2,
 } from 'lucide-react'
 
@@ -36,6 +45,15 @@ export function Devices() {
   const [sortBy, setSortBy] = useState<SortField>('name')
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc')
   const [busyId, setBusyId] = useState<string | null>(null)
+  const [pending, setPending] = useState<{ kind: DeviceDialogKind; device: Device } | null>(null)
+  const [pendingError, setPendingError] = useState<string | null>(null)
+
+  const openPending = (kind: DeviceDialogKind, device: Device) => {
+    setPendingError(null)
+    setPending({ kind, device })
+  }
+
+  const closePending = () => setPending(null)
 
   const canManage = can(PERMISSIONS.MANAGE_DEVICES)
   const canDelete = can(PERMISSIONS.DELETE_DEVICES)
@@ -104,50 +122,43 @@ export function Devices() {
       ? (sortDirection === 'asc' ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />)
       : <ArrowUpDown className="w-3 h-3 opacity-40" />
 
-  const handleArchive = async (device: Device) => {
-    if (!window.confirm(`Archive "${device.name}"? It stays linked to its documents.`)) return
+  const runPending = async () => {
+    if (!pending) return
+    const { kind, device } = pending
     try {
       setBusyId(device.id)
-      await archiveDevice(device.id)
-      await logActivity({
-        user_id: user?.id,
-        action: 'edit',
-        target_type: 'device',
-        target_id: device.id,
-        target_title: device.name,
-        details: `Archived device: ${device.name}`,
-      })
-      setDevices(prev => prev.map(d => (d.id === device.id ? { ...d, status: 'Archived' } : d)))
+      if (kind === 'delete') {
+        const linked = linkCounts[device.id] || 0
+        await deleteDevice(device.id)
+        await logActivity({
+          user_id: user?.id,
+          action: 'delete',
+          target_type: 'device',
+          target_id: device.id,
+          target_title: device.name,
+          details: `Deleted device: ${device.name} (${linked} document link(s) removed)`,
+        })
+        setDevices(prev => prev.filter(d => d.id !== device.id))
+      } else {
+        const archiving = kind === 'archive'
+        if (archiving) await archiveDevice(device.id)
+        else await unarchiveDevice(device.id)
+        await logActivity({
+          user_id: user?.id,
+          action: 'edit',
+          target_type: 'device',
+          target_id: device.id,
+          target_title: device.name,
+          details: `${archiving ? 'Archived' : 'Reactivated'} device: ${device.name}`,
+        })
+        setDevices(prev => prev.map(d => (
+          d.id === device.id ? { ...d, status: archiving ? 'Archived' : 'Active' } : d
+        )))
+      }
+      setPending(null)
     } catch (err) {
-      console.error('Failed to archive device:', err)
-      alert('Failed to archive device: ' + (err as Error).message)
-    } finally {
-      setBusyId(null)
-    }
-  }
-
-  const handleDelete = async (device: Device) => {
-    const linked = linkCounts[device.id] || 0
-    const unlinkNote = linked === 0
-      ? 'No documents are linked to it.'
-      : `This will unlink it from ${linked} document${linked === 1 ? '' : 's'}. The documents themselves are not deleted.`
-    if (!window.confirm(`Delete "${device.name}"?\n\n${unlinkNote}\n\nThis cannot be undone.`)) return
-
-    try {
-      setBusyId(device.id)
-      await deleteDevice(device.id)
-      await logActivity({
-        user_id: user?.id,
-        action: 'delete',
-        target_type: 'device',
-        target_id: device.id,
-        target_title: device.name,
-        details: `Deleted device: ${device.name} (${linked} document link(s) removed)`,
-      })
-      setDevices(prev => prev.filter(d => d.id !== device.id))
-    } catch (err) {
-      console.error('Failed to delete device:', err)
-      alert('Failed to delete device: ' + (err as Error).message)
+      console.error('Device action failed:', err)
+      setPendingError((err as Error).message)
     } finally {
       setBusyId(null)
     }
@@ -327,19 +338,25 @@ export function Devices() {
                                 <Pencil className="w-3.5 h-3.5" />
                               </button>
                             )}
-                            {canManage && device.status === 'Active' && (
+                            {canManage && (
                               <button
-                                onClick={e => { e.stopPropagation(); handleArchive(device) }}
+                                onClick={e => { e.stopPropagation(); openPending(device.status === 'Active' ? 'archive' : 'unarchive', device) }}
                                 disabled={busyId === device.id}
-                                className="p-1.5 text-slate-400 hover:text-amber-600 hover:bg-amber-50 rounded-lg transition-colors disabled:opacity-40"
-                                title="Archive device"
+                                className={`p-1.5 text-slate-400 rounded-lg transition-colors disabled:opacity-40 ${
+                                  device.status === 'Active'
+                                    ? 'hover:text-amber-600 hover:bg-amber-50'
+                                    : 'hover:text-green-600 hover:bg-green-50'
+                                }`}
+                                title={device.status === 'Active' ? 'Archive device' : 'Unarchive device'}
                               >
-                                <Archive className="w-3.5 h-3.5" />
+                                {device.status === 'Active'
+                                  ? <Archive className="w-3.5 h-3.5" />
+                                  : <ArchiveRestore className="w-3.5 h-3.5" />}
                               </button>
                             )}
                             {canDelete && (
                               <button
-                                onClick={e => { e.stopPropagation(); handleDelete(device) }}
+                                onClick={e => { e.stopPropagation(); openPending('delete', device) }}
                                 disabled={busyId === device.id}
                                 className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors disabled:opacity-40"
                                 title="Delete device"
@@ -371,6 +388,16 @@ export function Devices() {
             </div>
           </div>
         </>
+      )}
+
+      {pending && (
+        <ConfirmDialog
+          {...getDeviceDialogContent(pending.kind, pending.device, linkCounts[pending.device.id] || 0)}
+          busy={busyId === pending.device.id}
+          error={pendingError}
+          onConfirm={runPending}
+          onClose={closePending}
+        />
       )}
     </div>
   )

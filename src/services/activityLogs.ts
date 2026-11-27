@@ -1,7 +1,7 @@
 import { supabase } from '../lib/supabase'
 
-export async function getActivityLogs(limit: number = 50) {
-  const { data, error } = await supabase
+export async function getActivityLogs(limit: number = 50, since?: string) {
+  const query = supabase
     .from('activity_logs')
     .select(`
       *,
@@ -13,6 +13,9 @@ export async function getActivityLogs(limit: number = 50) {
     `)
     .order('created_at', { ascending: false })
     .limit(limit)
+
+  const filtered = since ? query.gte('created_at', since) : query
+  const { data, error } = await filtered
 
   if (error) throw error
   return data

@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import { getActivityLogs } from '../services/activityLogs'
+import { buildCsv, downloadCsv } from '../lib/reporting'
 import {
   Search,
   Filter,
@@ -10,13 +11,15 @@ import {
   XCircle,
   Edit,
   Trash2,
-  Download,
+  Upload,
+  PlayCircle,
+  Flag,
   ChevronDown,
   AlertCircle,
   Loader2,
 } from 'lucide-react'
 
-type ActionType = 'create' | 'edit' | 'delete' | 'approve' | 'reject' | 'download' | 'view'
+type ActionType = 'create' | 'edit' | 'delete' | 'approve' | 'reject' | 'publish' | 'run' | 'complete'
 
 const ACTION_STYLES: Record<ActionType, { icon: React.ElementType; color: string; label: string }> = {
   create: { icon: FileText, color: 'bg-blue-100 text-blue-700', label: 'Created' },
@@ -24,9 +27,13 @@ const ACTION_STYLES: Record<ActionType, { icon: React.ElementType; color: string
   delete: { icon: Trash2, color: 'bg-red-100 text-red-700', label: 'Deleted' },
   approve: { icon: CheckCircle, color: 'bg-green-100 text-green-700', label: 'Approved' },
   reject: { icon: XCircle, color: 'bg-red-100 text-red-700', label: 'Rejected' },
-  download: { icon: Download, color: 'bg-teal-100 text-teal-700', label: 'Downloaded' },
-  view: { icon: FileText, color: 'bg-slate-100 text-slate-600', label: 'Viewed' },
+  publish: { icon: Upload, color: 'bg-purple-100 text-purple-700', label: 'Published' },
+  run: { icon: PlayCircle, color: 'bg-teal-100 text-teal-700', label: 'Run started' },
+  complete: { icon: Flag, color: 'bg-slate-200 text-slate-700', label: 'Completed' },
 }
+
+// Log rows written by older builds can carry actions that have no style entry.
+const FALLBACK_ACTION_STYLE = { icon: Clock, color: 'bg-slate-100 text-slate-600', label: 'Activity' }
 
 export function ActivityLogs() {
   const [search, setSearch] = useState('')
@@ -94,18 +101,8 @@ export function ActivityLogs() {
       log.details || '',
       log.ip_address || '',
     ])
-    const csv = [headers, ...rows]
-      .map(row => row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(','))
-      .join('\n')
-    const blob = new Blob([csv], { type: 'text/csv' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `activity_logs_${new Date().toISOString().slice(0, 10)}.csv`
-    document.body.appendChild(a)
-    a.click()
-    document.body.removeChild(a)
-    URL.revokeObjectURL(url)
+    const csv = buildCsv(headers, rows)
+    downloadCsv(`activity_logs_${new Date().toISOString().slice(0, 10)}.csv`, csv)
   }
 
   return (
@@ -136,7 +133,7 @@ export function ActivityLogs() {
         <div className="flex items-center gap-2">
           <div className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg">
             <Clock className="w-4 h-4 text-slate-500" />
-            <span className="text-sm font-semibold text-slate-700">{activityLogs.length} Total Activities</span>
+            <span className="text-sm font-semibold text-slate-700">Latest {activityLogs.length} Activities</span>
           </div>
         </div>
       </div>
@@ -174,8 +171,9 @@ export function ActivityLogs() {
               <option value="delete">Delete</option>
               <option value="approve">Approve</option>
               <option value="reject">Reject</option>
-              <option value="download">Download</option>
-              <option value="view">View</option>
+              <option value="publish">Publish</option>
+              <option value="run">Run</option>
+              <option value="complete">Complete</option>
             </select>
             <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 w-3 h-3 text-slate-400 pointer-events-none" />
           </div>
@@ -211,7 +209,7 @@ export function ActivityLogs() {
         ) : (
           <div className="divide-y divide-slate-100">
             {filteredLogs.map(log => {
-              const actionConfig = ACTION_STYLES[log.action as ActionType] || ACTION_STYLES.view
+              const actionConfig = ACTION_STYLES[log.action as ActionType] || FALLBACK_ACTION_STYLE
               const ActionIcon = actionConfig.icon
 
               return (
