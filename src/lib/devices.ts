@@ -19,6 +19,7 @@ export const DEVICE_CATEGORIES: DeviceCategory[] = [
   'Mobile',
   'Server',
   'Network',
+  'Software',
   'Other',
 ]
 
@@ -84,6 +85,7 @@ export const CATEGORY_STYLES: Record<DeviceCategory, string> = {
   Mobile: 'bg-rose-100 text-rose-700',
   Server: 'bg-slate-100 text-slate-600',
   Network: 'bg-green-100 text-green-700',
+  Software: 'bg-orange-100 text-orange-700',
   Other: 'bg-slate-100 text-slate-600',
 }
 

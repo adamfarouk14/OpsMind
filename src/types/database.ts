@@ -7,7 +7,7 @@ export type UserRole = 'Admin' | 'Manager' | 'Support Agent'
 export type UserStatus = 'Active' | 'Inactive'
 export type DeviceCategory =
   | 'POS' | 'Interactive Display' | 'Printer' | 'Laptop' | 'Computer'
-  | 'Monitor' | 'Barcode Scanner' | 'Mobile' | 'Server' | 'Network' | 'Other'
+  | 'Monitor' | 'Barcode Scanner' | 'Mobile' | 'Server' | 'Network' | 'Software' | 'Other'
 export type DeviceStatus = 'Active' | 'Archived'
 export type AttachmentStatus = 'pending' | 'available'
 export type TemplateStatus = 'Draft' | 'Published' | 'Retired'
