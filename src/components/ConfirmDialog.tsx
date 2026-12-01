@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import type { ReactNode } from 'react'
 import { AlertTriangle, Loader2 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 
@@ -14,6 +15,8 @@ interface ConfirmDialogProps {
   confirmLabel: string
   busy?: boolean
   error?: string | null
+  // Extra input the action needs, such as release notes.
+  children?: ReactNode
   onConfirm: () => void
   onClose: () => void
 }
@@ -34,6 +37,7 @@ export function ConfirmDialog({
   confirmLabel,
   busy,
   error,
+  children,
   onConfirm,
   onClose,
 }: ConfirmDialogProps) {
@@ -78,6 +82,8 @@ export function ConfirmDialog({
         {detail && (
           <p className="mt-3 text-[12px] leading-relaxed text-slate-500">{detail}</p>
         )}
+
+        {children && <div className="mt-4">{children}</div>}
 
         {error && (
           <div className="mt-3 flex items-start gap-2 px-3 py-2.5 bg-red-50 border border-red-200 rounded-lg">

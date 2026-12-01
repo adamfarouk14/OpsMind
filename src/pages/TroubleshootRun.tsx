@@ -25,6 +25,7 @@ import {
   stepLabel,
 } from '../lib/flows'
 import { DevicePicker } from '../components/DevicePicker'
+import { ConfirmDialog } from '../components/ConfirmDialog'
 import type { CaseInput } from '../services/runs'
 import type { FlowPathEntry, RunDetail, TroubleshootingFlow, TroubleshootingRun } from '../types/database'
 import {
@@ -60,6 +61,7 @@ export function TroubleshootRun() {
   const [flow, setFlow] = useState<TroubleshootingFlow | null>(null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
+  const [confirmStop, setConfirmStop] = useState(false)
   const [unavailable, setUnavailable] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [answers, setAnswers] = useState<string[]>([])
@@ -224,7 +226,6 @@ export function TroubleshootRun() {
   }
 
   async function handleAbandon() {
-    if (!window.confirm('Stop this run? It keeps the path travelled so far and cannot be resumed.')) return
     try {
       setBusy(true)
       const run = await abandonRun(detail!.id, { result_summary: summary, notes })
@@ -242,6 +243,7 @@ export function TroubleshootRun() {
       setError((err as Error).message)
     } finally {
       setBusy(false)
+      setConfirmStop(false)
     }
   }
 
@@ -469,7 +471,7 @@ export function TroubleshootRun() {
                     Previous step
                   </button>
                   <button
-                    onClick={handleAbandon}
+                    onClick={() => setConfirmStop(true)}
                     disabled={busy}
                     className="flex items-center gap-1.5 px-3 py-2 text-[12px] font-medium bg-amber-600 hover:bg-amber-700 text-white rounded-lg transition-colors disabled:opacity-40"
                   >
@@ -582,7 +584,7 @@ export function TroubleshootRun() {
                     Save notes
                   </button>
                   <button
-                    onClick={handleAbandon}
+                    onClick={() => setConfirmStop(true)}
                     disabled={busy}
                     className="flex items-center gap-1.5 px-3 py-2 text-[12px] font-medium border border-red-200 hover:bg-red-50 text-red-600 rounded-lg transition-colors disabled:opacity-40"
                   >
@@ -630,6 +632,20 @@ export function TroubleshootRun() {
           </div>
         </aside>
       </div>
+
+      {confirmStop && (
+        <ConfirmDialog
+          title="Stop this run"
+          message="The path travelled so far is kept, but the run cannot be resumed."
+          target={detail.flow_name}
+          tone="warning"
+          icon={StopCircle}
+          confirmLabel="Stop run"
+          busy={busy}
+          onConfirm={handleAbandon}
+          onClose={() => setConfirmStop(false)}
+        />
+      )}
     </div>
   )
 }

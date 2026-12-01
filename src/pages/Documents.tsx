@@ -9,6 +9,7 @@ import { useAuth } from '../contexts/AuthContext'
 import { DEVICES_UNAVAILABLE_MESSAGE } from '../lib/devices'
 import { DOC_TYPE_LABELS, docTypeLabel } from '../lib/templates'
 import { PERMISSIONS, canEditRecord } from '../lib/permissions'
+import { ConfirmDialog } from '../components/ConfirmDialog'
 import {
   Plus,
   Search,
@@ -71,6 +72,8 @@ function ActionsMenu({ doc, onClose, onDeleted }: { doc: any; onClose: () => voi
   const navigate = useNavigate()
   const { user, can } = useAuth()
   const [deleting, setDeleting] = useState(false)
+  const [confirmingDelete, setConfirmingDelete] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   // Physically deleting a document also removes its files, which only an Admin may do.
   const canDelete = can(PERMISSIONS.HARD_DELETE_DOCUMENTS)
@@ -124,7 +127,6 @@ function ActionsMenu({ doc, onClose, onDeleted }: { doc: any; onClose: () => voi
   }
 
   const handleDelete = async () => {
-    if (!window.confirm(`Delete "${doc.title}"? This cannot be undone.`)) return
     try {
       setDeleting(true)
       const { remainingFiles, keptFiles } = await deleteDocument(doc.id)
@@ -146,11 +148,32 @@ function ActionsMenu({ doc, onClose, onDeleted }: { doc: any; onClose: () => voi
       }
     } catch (err) {
       console.error('Failed to delete document:', err)
-      alert('Failed to delete document: ' + (err as Error).message)
-    } finally {
+      setDeleteError('Failed to delete document: ' + (err as Error).message)
       setDeleting(false)
-      onClose()
+      return
     }
+    setDeleting(false)
+    onClose()
+  }
+
+  // The menu is swapped for the dialog, and clicks inside it must not reach
+  // the page, which closes any open menu on click.
+  if (confirmingDelete) {
+    return (
+      <div onClick={e => e.stopPropagation()}>
+        <ConfirmDialog
+          title="Delete document"
+          message="This document will be removed for good. This cannot be undone."
+          target={doc.title}
+          icon={Trash2}
+          confirmLabel="Delete"
+          busy={deleting}
+          error={deleteError}
+          onConfirm={handleDelete}
+          onClose={onClose}
+        />
+      </div>
+    )
   }
 
   return (
@@ -190,7 +213,7 @@ function ActionsMenu({ doc, onClose, onDeleted }: { doc: any; onClose: () => voi
       </button>
       {canDelete && (
         <button
-          onClick={handleDelete}
+          onClick={() => setConfirmingDelete(true)}
           disabled={deleting}
           className="w-full flex items-center gap-2.5 px-3.5 py-2 text-[12px] font-medium text-red-600 hover:bg-red-50 transition-colors disabled:opacity-40"
         >

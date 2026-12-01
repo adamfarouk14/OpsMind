@@ -5,7 +5,7 @@ import { submitForApproval } from '../services/approvals'
 import { findPendingRevision } from '../services/revisions'
 import { getDevicesForDocument, isDevicesSchemaMissing } from '../services/devices'
 import { logActivity } from '../services/activityLogs'
-import { getSignedAttachmentUrl } from '../lib/attachments'
+import { downloadAttachment } from '../lib/attachments'
 import {
   ATTACHMENTS_UNAVAILABLE_MESSAGE,
   isAttachmentsSchemaMissing,
@@ -258,13 +258,9 @@ export function DocumentDetail() {
     can(PERMISSIONS.SUBMIT_FOR_APPROVAL) &&
     (user?.role === 'Admin' || user?.role === 'Manager' || doc.owner_id === user?.id)
 
-  // A fresh tab keeps the document open; noopener keeps the new tab from
-  // reaching back into this window.
-  const handleAttachmentDownload = async (path: string) => {
+  const handleAttachmentDownload = async (path: string, fileName: string) => {
     try {
-      const url = await getSignedAttachmentUrl(path)
-      const opened = window.open(url, '_blank', 'noopener,noreferrer')
-      if (!opened) alert('Your browser blocked the download tab. Allow pop-ups for this site and try again.')
+      await downloadAttachment(path, fileName)
     } catch (err) {
       console.error('Failed to open attachment:', err)
       alert('This file is no longer available for download.')
@@ -585,7 +581,7 @@ export function DocumentDetail() {
                   {attachments.map(a => (
                     <div key={a.path} className="flex items-center gap-2">
                       <button
-                        onClick={() => handleAttachmentDownload(a.path)}
+                        onClick={() => handleAttachmentDownload(a.path, a.fileName)}
                         className="flex items-center gap-2 text-sm text-blue-600 hover:underline"
                       >
                         <Download className="w-3.5 h-3.5" />

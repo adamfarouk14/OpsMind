@@ -25,6 +25,7 @@ import {
 import { DEVICE_CATEGORIES } from '../lib/devices'
 import { FlowDefinitionEditor } from '../components/FlowDefinitionEditor'
 import { FlowPreview } from '../components/FlowPreview'
+import { ConfirmDialog } from '../components/ConfirmDialog'
 import type { Device, DeviceCategory, FlowDefinition, TroubleshootingFlow, TroubleshootingFlowVersion } from '../types/database'
 import {
   ArrowLeft,
@@ -73,6 +74,8 @@ export function FlowBuilder() {
   const [tab, setTab] = useState<Tab>('build')
   const [loading, setLoading] = useState(Boolean(id))
   const [saving, setSaving] = useState(false)
+  const [pendingAction, setPendingAction] = useState<'publish' | 'retire' | 'delete' | null>(null)
+  const [releaseNotes, setReleaseNotes] = useState('')
   const [dirty, setDirty] = useState(false)
   const [unavailable, setUnavailable] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -196,12 +199,15 @@ export function FlowBuilder() {
     const savedId = dirty ? await handleSave() : (id as string)
     if (!savedId) return
 
-    const notes = window.prompt('What changed in this version? Recorded with the published version.')
-    if (notes === null) return
+    setReleaseNotes('')
+    setPendingAction('publish')
+  }
 
+  async function confirmPublish() {
+    const savedId = id as string
     try {
       setSaving(true)
-      const published = await publishFlow(savedId, notes)
+      const published = await publishFlow(savedId, releaseNotes)
       setFlow(published)
       setVersions(await getFlowVersions(savedId))
       setDirty(false)
@@ -219,12 +225,12 @@ export function FlowBuilder() {
       setError((err as Error).message)
     } finally {
       setSaving(false)
+      setPendingAction(null)
     }
   }
 
   async function handleRetire() {
     if (!flow) return
-    if (!window.confirm(`Retire "${flow.name}"? Technicians can no longer start it, and its history stays.`)) return
     try {
       setSaving(true)
       const retiredFlow = await retireFlow(flow.id)
@@ -243,12 +249,12 @@ export function FlowBuilder() {
       setError((err as Error).message)
     } finally {
       setSaving(false)
+      setPendingAction(null)
     }
   }
 
   async function handleDelete() {
     if (!flow) return
-    if (!window.confirm(`Delete "${flow.name}"? This only works for a flow that was never published.`)) return
     try {
       setSaving(true)
       await deleteFlow(flow.id)
@@ -265,6 +271,7 @@ export function FlowBuilder() {
       console.error('Failed to delete troubleshooting flow:', err)
       setError((err as Error).message)
       setSaving(false)
+      setPendingAction(null)
     }
   }
 
@@ -375,7 +382,7 @@ export function FlowBuilder() {
           )}
           {flow && governing && flow.status === 'Published' && (
             <button
-              onClick={handleRetire}
+              onClick={() => setPendingAction('retire')}
               disabled={saving}
               className="flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium border border-slate-200 hover:bg-slate-50 text-slate-700 rounded-lg transition-colors disabled:opacity-40"
             >
@@ -385,7 +392,7 @@ export function FlowBuilder() {
           )}
           {flow && can(PERMISSIONS.DELETE_TROUBLESHOOTING_FLOWS) && flow.status === 'Draft' && (
             <button
-              onClick={handleDelete}
+              onClick={() => setPendingAction('delete')}
               disabled={saving}
               className="flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium border border-red-200 hover:bg-red-50 text-red-600 rounded-lg transition-colors disabled:opacity-40"
             >
@@ -514,6 +521,56 @@ export function FlowBuilder() {
         <VersionHistory versions={versions} currentVersionId={flow?.current_version_id || null} />
       ) : (
         <FlowDefinitionEditor definition={definition} onChange={editedDefinition} readOnly={!canEdit} />
+      )}
+
+      {flow && pendingAction === 'publish' && (
+        <ConfirmDialog
+          title="Publish flow"
+          message="New runs will start from this version. Runs already in progress keep their own version."
+          target={flow.name}
+          tone="positive"
+          icon={Rocket}
+          confirmLabel="Publish"
+          busy={saving}
+          onConfirm={confirmPublish}
+          onClose={() => setPendingAction(null)}
+        >
+          <label className="block text-[11px] font-semibold text-slate-500 uppercase tracking-wide mb-1.5">
+            What changed in this version?
+          </label>
+          <textarea
+            value={releaseNotes}
+            onChange={e => setReleaseNotes(e.target.value)}
+            rows={3}
+            placeholder="Optional. Saved with the published version."
+            className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 resize-none"
+          />
+        </ConfirmDialog>
+      )}
+      {flow && pendingAction === 'retire' && (
+        <ConfirmDialog
+          title="Retire flow"
+          message="Technicians can no longer start this flow. Its versions and past runs stay."
+          target={flow.name}
+          tone="warning"
+          icon={Archive}
+          confirmLabel="Retire"
+          busy={saving}
+          onConfirm={handleRetire}
+          onClose={() => setPendingAction(null)}
+        />
+      )}
+      {flow && pendingAction === 'delete' && (
+        <ConfirmDialog
+          title="Delete flow"
+          message="This draft will be removed for good. This cannot be undone."
+          target={flow.name}
+          icon={Trash2}
+          confirmLabel="Delete"
+          busy={saving}
+          onConfirm={handleDelete}
+          onClose={() => setPendingAction(null)}
+        />
       )}
     </div>
   )

@@ -47,8 +47,18 @@ export function collectAttachmentPaths(records: { content?: string | null; file_
   return [...paths]
 }
 
-export async function getSignedAttachmentUrl(path: string): Promise<string> {
-  const { data, error } = await supabase.storage.from(ATTACHMENT_BUCKET).createSignedUrl(path, 60)
+// The signed link asks Storage to send the file as a download, so a plain link
+// click saves it without opening a tab the pop-up blocker could stop.
+export async function downloadAttachment(path: string, fileName: string): Promise<void> {
+  const { data, error } = await supabase.storage
+    .from(ATTACHMENT_BUCKET)
+    .createSignedUrl(path, 60, { download: fileName })
   if (error) throw error
-  return data.signedUrl
+
+  const link = document.createElement('a')
+  link.href = data.signedUrl
+  link.download = fileName
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
 }
