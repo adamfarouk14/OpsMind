@@ -91,9 +91,8 @@ Only the `postgres` / `supabase_admin` seed session can change core fields or sy
 | Create a flow | ✅ | ✅ | ❌ |
 | Edit a flow / save draft | ✅ any | 🔸 only flows **they created** | ❌ |
 | Publish a flow (`publish_troubleshooting_flow`) | ✅ any | 🔸 own only | ❌ |
-| Retire a flow | ✅ any | 🔸 own only | ❌ |
-| Delete a flow | 🔸 only while `Draft` | ❌ | ❌ |
-| Modify a published version | ❌ for everyone (immutable trigger) | ❌ | ❌ |
+| Delete a flow (`delete_troubleshooting_flow`), with its versions and runs | ✅ any | ❌ | ❌ |
+| Modify a published version | ❌ for everyone (immutable trigger; only removed when its flow is deleted) | ❌ | ❌ |
 | Run a published flow | ✅ | ✅ | ✅ |
 | Continue / complete a run | 🔸 own run, while In Progress | 🔸 same | 🔸 same |
 | See runs | ✅ all | 🔸 own + runs by **Active users in the same department** | 🔸 own only |

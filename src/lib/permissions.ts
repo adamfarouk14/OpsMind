@@ -66,12 +66,11 @@ export const PERMISSIONS = {
   VIEW_OWN_NOTIFICATIONS: 'view_own_notifications',
   VIEW_TEAM_REPORTS: 'view_team_reports',
 
-  // Guided troubleshooting. Authoring, publishing and retiring are elevated;
+  // Guided troubleshooting. Authoring, publishing and deleting are elevated;
   // running a published flow and reading one's own runs belong to everyone.
   VIEW_TROUBLESHOOTING_FLOWS: 'view_troubleshooting_flows',
   MANAGE_TROUBLESHOOTING_FLOWS: 'manage_troubleshooting_flows',
   PUBLISH_TROUBLESHOOTING_FLOWS: 'publish_troubleshooting_flows',
-  RETIRE_TROUBLESHOOTING_FLOWS: 'retire_troubleshooting_flows',
   DELETE_TROUBLESHOOTING_FLOWS: 'delete_troubleshooting_flows',
   RUN_TROUBLESHOOTING_FLOWS: 'run_troubleshooting_flows',
   VIEW_TROUBLESHOOTING_RUNS: 'view_troubleshooting_runs',
@@ -132,7 +131,6 @@ const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     PERMISSIONS.VIEW_TROUBLESHOOTING_FLOWS,
     PERMISSIONS.MANAGE_TROUBLESHOOTING_FLOWS,
     PERMISSIONS.PUBLISH_TROUBLESHOOTING_FLOWS,
-    PERMISSIONS.RETIRE_TROUBLESHOOTING_FLOWS,
     PERMISSIONS.DELETE_TROUBLESHOOTING_FLOWS,
     PERMISSIONS.RUN_TROUBLESHOOTING_FLOWS,
     PERMISSIONS.VIEW_TROUBLESHOOTING_RUNS,
@@ -170,12 +168,11 @@ const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     PERMISSIONS.VIEW_OWN_NOTIFICATIONS,
     PERMISSIONS.VIEW_TEAM_REPORTS,
 
-    // Managers author and retire their own flows and oversee the runs of their
-    // department; deleting a definition stays with Admin.
+    // Managers author their own flows and oversee the runs of their
+    // department; deleting a flow stays with Admin.
     PERMISSIONS.VIEW_TROUBLESHOOTING_FLOWS,
     PERMISSIONS.MANAGE_TROUBLESHOOTING_FLOWS,
     PERMISSIONS.PUBLISH_TROUBLESHOOTING_FLOWS,
-    PERMISSIONS.RETIRE_TROUBLESHOOTING_FLOWS,
     PERMISSIONS.RUN_TROUBLESHOOTING_FLOWS,
     PERMISSIONS.VIEW_TROUBLESHOOTING_RUNS,
     PERMISSIONS.VIEW_ALL_TROUBLESHOOTING_RUNS,

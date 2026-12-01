@@ -215,37 +215,14 @@ export async function publishFlow(id: string, notes?: string): Promise<Troublesh
   return (Array.isArray(data) ? data[0] : data) as TroubleshootingFlow
 }
 
-export async function retireFlow(id: string): Promise<TroubleshootingFlow> {
-  const actor = await requireFlowPermission(
-    PERMISSIONS.RETIRE_TROUBLESHOOTING_FLOWS,
-    'Your role cannot retire troubleshooting flows.',
-  )
-  const flow = await loadFlow(id)
-  assertMayAuthor(actor, flow, 'retire')
-  if (flow.status === 'Retired') throw new Error('That flow is already retired.')
-
-  const { data, error } = await supabase
-    .from('troubleshooting_flows')
-    .update({ status: 'Retired', updated_by: actor.id })
-    .eq('id', id)
-    .select(FLOW_COLUMNS)
-    .single()
-
-  if (error) throw error
-  return data as TroubleshootingFlow
-}
-
+// Published versions are frozen in the database, so the whole removal
+// (runs, versions, flow) happens inside one database function.
 export async function deleteFlow(id: string): Promise<void> {
   await requireFlowPermission(
     PERMISSIONS.DELETE_TROUBLESHOOTING_FLOWS,
     'Only an Admin can delete a troubleshooting flow.',
   )
-  const flow = await loadFlow(id)
-  if (flow.status !== 'Draft') {
-    throw new Error('A flow that was published keeps its history. Retire it instead of deleting it.')
-  }
-
-  const { error } = await supabase.from('troubleshooting_flows').delete().eq('id', id)
+  const { error } = await supabase.rpc('delete_troubleshooting_flow', { p_flow_id: id })
   if (error) throw error
 }
 

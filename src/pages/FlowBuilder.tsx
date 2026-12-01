@@ -6,7 +6,6 @@ import {
   getFlowById,
   getFlowVersions,
   publishFlow,
-  retireFlow,
   updateFlow,
 } from '../services/flows'
 import { getDevices, isDevicesSchemaMissing } from '../services/devices'
@@ -29,7 +28,6 @@ import { ConfirmDialog } from '../components/ConfirmDialog'
 import type { Device, DeviceCategory, FlowDefinition, TroubleshootingFlow, TroubleshootingFlowVersion } from '../types/database'
 import {
   ArrowLeft,
-  Archive,
   BookOpen,
   GitBranch,
   History,
@@ -74,7 +72,7 @@ export function FlowBuilder() {
   const [tab, setTab] = useState<Tab>('build')
   const [loading, setLoading] = useState(Boolean(id))
   const [saving, setSaving] = useState(false)
-  const [pendingAction, setPendingAction] = useState<'publish' | 'retire' | 'delete' | null>(null)
+  const [pendingAction, setPendingAction] = useState<'publish' | 'delete' | null>(null)
   const [releaseNotes, setReleaseNotes] = useState('')
   const [dirty, setDirty] = useState(false)
   const [unavailable, setUnavailable] = useState(false)
@@ -229,30 +227,6 @@ export function FlowBuilder() {
     }
   }
 
-  async function handleRetire() {
-    if (!flow) return
-    try {
-      setSaving(true)
-      const retiredFlow = await retireFlow(flow.id)
-      setFlow(retiredFlow)
-      setNotice('Flow retired.')
-      await logActivity({
-        user_id: user?.id,
-        action: 'edit',
-        target_type: 'troubleshooting_flow',
-        target_id: retiredFlow.id,
-        target_title: retiredFlow.name,
-        details: `Retired troubleshooting flow: ${retiredFlow.name}`,
-      })
-    } catch (err) {
-      console.error('Failed to retire troubleshooting flow:', err)
-      setError((err as Error).message)
-    } finally {
-      setSaving(false)
-      setPendingAction(null)
-    }
-  }
-
   async function handleDelete() {
     if (!flow) return
     try {
@@ -380,17 +354,7 @@ export function FlowBuilder() {
               Publish
             </button>
           )}
-          {flow && governing && flow.status === 'Published' && (
-            <button
-              onClick={() => setPendingAction('retire')}
-              disabled={saving}
-              className="flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium border border-slate-200 hover:bg-slate-50 text-slate-700 rounded-lg transition-colors disabled:opacity-40"
-            >
-              <Archive className="w-3.5 h-3.5" />
-              Retire
-            </button>
-          )}
-          {flow && can(PERMISSIONS.DELETE_TROUBLESHOOTING_FLOWS) && flow.status === 'Draft' && (
+          {flow && can(PERMISSIONS.DELETE_TROUBLESHOOTING_FLOWS) && (
             <button
               onClick={() => setPendingAction('delete')}
               disabled={saving}
@@ -547,24 +511,14 @@ export function FlowBuilder() {
           />
         </ConfirmDialog>
       )}
-      {flow && pendingAction === 'retire' && (
-        <ConfirmDialog
-          title="Retire flow"
-          message="Technicians can no longer start this flow. Its versions and past runs stay."
-          target={flow.name}
-          tone="warning"
-          icon={Archive}
-          confirmLabel="Retire"
-          busy={saving}
-          onConfirm={handleRetire}
-          onClose={() => setPendingAction(null)}
-        />
-      )}
       {flow && pendingAction === 'delete' && (
         <ConfirmDialog
           title="Delete flow"
-          message="This draft will be removed for good. This cannot be undone."
+          message="This flow will be removed for good. This cannot be undone."
           target={flow.name}
+          detail={flow.revision > 0
+            ? 'Its published versions and all of its runs are deleted too. Operational Cases already created from those runs stay in Documents.'
+            : null}
           icon={Trash2}
           confirmLabel="Delete"
           busy={saving}
