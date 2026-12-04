@@ -29,7 +29,8 @@ async function isElevatedRole(): Promise<boolean> {
 }
 
 export async function getDocuments(): Promise<DocumentWithOwner[]> {
-  const elevated = await isElevatedRole()
+  const { id: actorId, role } = await getActor()
+  const elevated = ELEVATED_ROLES.includes(role as any)
 
   let query = supabase
     .from('documents')
@@ -43,8 +44,10 @@ export async function getDocuments(): Promise<DocumentWithOwner[]> {
     `)
     .order('updated_at', { ascending: false })
 
+  // Agents read approved knowledge, plus their own drafts so they can finish
+  // and submit them.
   if (!elevated) {
-    query = query.eq('status', 'Approved') as any
+    query = query.or(`status.eq.Approved,owner_id.eq.${actorId}`) as any
   }
 
   const { data, error } = await query
@@ -53,7 +56,7 @@ export async function getDocuments(): Promise<DocumentWithOwner[]> {
 }
 
 export async function getDocumentById(id: string): Promise<DocumentWithVersions & DocumentWithApprovals> {
-  const { role } = await getActor()
+  const { id: actorId, role } = await getActor()
   const isElevated = ELEVATED_ROLES.includes(role as any)
 
   let baseQuery = supabase
@@ -69,7 +72,7 @@ export async function getDocumentById(id: string): Promise<DocumentWithVersions 
     .eq('id', id)
 
   if (!isElevated) {
-    baseQuery = baseQuery.eq('status', 'Approved') as any
+    baseQuery = baseQuery.or(`status.eq.Approved,owner_id.eq.${actorId}`) as any
   }
 
   const { data, error } = await baseQuery.single()
